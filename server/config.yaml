@@ -54,6 +54,8 @@ speaker:
   threshold: 0.35            # cosine similarity to the sample at or above which a phrase is "me"
   min_speech_s: 0.8          # shorter speech keeps the previous speaker label
   min_enroll_s: 6.0
+  reading_min_share: 0.7     # a phrase sharing this part of its words with a recent hint is the user reading it
+  reading_window_s: 30.0
 
 fusion:
   emotion_weights: {face: 0.65, voice: 0.35}   # which emotion; face is more accurate (78 % vs 57 %)

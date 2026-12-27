@@ -62,6 +62,8 @@ class SpeakerSettings(BaseModel):
     threshold: float = 0.35
     min_speech_s: float = 0.8
     min_enroll_s: float = 6.0
+    reading_min_share: float = 0.7
+    reading_window_s: float = 30.0
 
 
 class AsrSettings(BaseModel):

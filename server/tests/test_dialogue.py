@@ -12,6 +12,7 @@ from app.audio.speaker import ME, OTHER, SpeakerResult
 from app.audio.voice_emotion import VoiceResult
 from app.config import Settings
 from app.decision import build_decisions
+from app.audio.asr import is_artifact
 from app.audio.stream import Utterance
 from app.decision.base import NegotiationBrief, StateVector
 from app.decision.llm import LLMReply, describe_situation
@@ -117,6 +118,38 @@ def test_phrase_gives_draft_then_final_with_one_id(mode, stages):
     if mode == "hybrid":
         assert hints[0].strategy == hints[1].strategy == "закріпити домовленість" and hints[0].tone == hints[1].tone
     assert logged[-1][0] == "hint_shown" and logged[-1][1]["total_ms"] == 1500
+
+
+def test_phrase_gets_a_hint_without_face_and_voice_state():
+    async def scenario():
+        pipeline = make_pipeline(OTHER, [])
+        await pipeline._transcribe(PHRASE, 1000)
+        return [h async for h in pipeline.next_hints()]
+
+    [hint] = asyncio.run(scenario())
+    assert hint.state == "нейтральний" and hint.confidence == 0.0 and hint.reply
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Дякую за перегляд!", True), ("Редактор субтитров О.Голубкин", True), ("Дякую, подумаю.", False),
+    ("Продаю велосипед, стан відмінний", True), ("Стан відмінний?", False),
+])
+def test_recognizer_artifacts(text, expected):
+    assert is_artifact(text, "Продаю велосипед, стан відмінний, ланцюг новий") == expected
+
+
+def test_reading_the_hint_aloud_gives_no_new_hint():
+    logged = []
+
+    async def scenario():
+        pipeline = make_pipeline(OTHER, logged)
+        pipeline.reading.add_reply("Це задорого.", 900)
+        await pipeline._transcribe(PHRASE, 1000)
+        return pipeline, [h async for h in pipeline.next_hints()]
+
+    pipeline, hints = asyncio.run(scenario())
+    assert hints == [] and pipeline.dialogue[-1].speaker == ME
+    assert logged[-1][1]["reading"] is True
 
 
 def test_enroll_without_speaker_model_reports_error(tmp_path):

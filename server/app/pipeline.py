@@ -18,8 +18,9 @@ from .fusion.fusion import LateFusion, ProsodyBaseline
 from .fusion.states import StateMapper, StateStabilizer, load_rules
 from .fusion.sync import synchronize
 from .decision import build_decisions
-from .decision.base import Decision, DecisionModule, NegotiationBrief, StateVector
+from .decision.base import STATE_KEYS, Decision, DecisionModule, NegotiationBrief, StateVector
 from .hint import HintPolicy, build_hint
+from .reading import ReadingDetector
 from .protocol import Hint, Mode, now_ms
 from .video.face_emotion import EMOTIONS, FaceEmotionRecognizer
 from .video.preprocessing import FrameSampler, prepare_frame
@@ -92,6 +93,7 @@ class Pipeline:
         self.brief = brief
         self.asr_prompt = f"{brief.context} {brief.goal}".strip()[:settings.asr.context_prompt_chars]
         self.wake = asyncio.Event()
+        self.reading = ReadingDetector(settings.speaker.reading_min_share, settings.speaker.reading_window_s)
         self._hint_id = 0
         self._phrase_ends: dict[int, int] = {}
         self.settings = settings
@@ -245,6 +247,9 @@ class Pipeline:
         loop = asyncio.get_running_loop()
         transcript, speaker = await loop.run_in_executor(self.models.asr_executor, self._transcribe_and_identify,
                                                          utterance)
+        reading = self.reading.is_reading(transcript.text, recv_ms)
+        if reading:
+            speaker = SpeakerResult(ME, speaker.similarity)
         if transcript.text:
             turn = Turn(ts=utterance.start_ts, speaker=speaker.label, text=transcript.text,
                         similarity=speaker.similarity, end_ts=utterance.end_ts, recv_ms=recv_ms,
@@ -255,7 +260,7 @@ class Pipeline:
                 self._last_data_ms = recv_ms
                 self.wake.set()
         self.log("transcript", utterance_ts=utterance.start_ts, end_ts=utterance.end_ts, text=transcript.text,
-                 speaker=speaker.label, similarity=speaker.similarity, duration_s=transcript.duration_s,
+                 speaker=speaker.label, similarity=speaker.similarity, reading=reading, duration_s=transcript.duration_s,
                  processing_ms=round(transcript.processing_ms, 1))
 
     def current_state(self):
@@ -283,13 +288,19 @@ class Pipeline:
         if self._last_data_ms is None:
             return
         observation, state = self.current_state()
-        if state is None:
-            return
-        self._log_state(state, now)
-        vector = StateVector(name=state.name, degrees=state.degrees, confidence=state.confidence,
-                             valence=state.fused.valence, arousal=state.fused.arousal,
-                             hesitation=state.fused.hesitation)
         phrase = self._pending_phrase
+        if state is not None:
+            self._log_state(state, now)
+            prosody_z = state.fused.prosody_z
+            vector = StateVector(name=state.name, degrees=state.degrees, confidence=state.confidence,
+                                 valence=state.fused.valence, arousal=state.fused.arousal,
+                                 hesitation=state.fused.hesitation)
+        elif phrase is not None:
+            prosody_z = {}
+            vector = StateVector(name="нейтральний", degrees={s: float(s == "нейтральний") for s in STATE_KEYS},
+                                 confidence=0.0, valence=0.0, arousal=0.3, hesitation=0.0)
+        else:
+            return
         if phrase is not None and self.policy.should_hint_on_speech(vector, now):
             self._pending_phrase = None
         elif self.mode in self.settings.decision.state_hint_modes and self.policy.should_hint(vector, now):
@@ -311,10 +322,11 @@ class Pipeline:
             yield build_hint(hint_id, draft, vector, self.mode, sent, sent - since_ms, "draft", **about)
         dialogue = format_dialogue(list(self.dialogue)[-self.settings.decision.dialogue_turns:])
         decision = await asyncio.get_running_loop().run_in_executor(
-            self.models.decision_executor, module.decide, vector, state.fused.prosody_z, dialogue,
+            self.models.decision_executor, module.decide, vector, prosody_z, dialogue,
             list(self.history), self.brief)
         self.history.append(decision)
         sent = now_ms()
+        self.reading.add_reply(decision.reply, sent)
         hint = build_hint(hint_id, decision, vector, self.mode, sent, sent - since_ms, **about)
         self.log("hint", hint_id=hint_id, state=vector.name, confidence=hint.confidence, reply=decision.reply,
                  tone=decision.tone, strategy=decision.strategy, source=decision.source, details=decision.details,

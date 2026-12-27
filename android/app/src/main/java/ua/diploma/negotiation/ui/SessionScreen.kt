@@ -109,7 +109,7 @@ fun SessionScreen(state: UiState, viewModel: SessionViewModel) {
             if (state.running) {
                 Button(
                     onClick = viewModel::stop,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828)),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828), contentColor = Color.White),
                     modifier = Modifier.fillMaxWidth().height(56.dp),
                 ) { Text("Стоп", fontSize = 18.sp) }
             } else {

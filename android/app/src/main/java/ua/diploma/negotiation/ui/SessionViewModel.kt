@@ -150,7 +150,11 @@ class SessionViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private var lastShown: Hint? = null
+
     fun onHintShown(hint: Hint, shownTs: Long) {
+        if (hint == lastShown) return
+        lastShown = hint
         client.send(Protocol.hintShown(hint.id, hint.draft, shownTs))
         val total = hint.phraseEndTs?.let { shownTs - it }
         _state.update { if (it.hint == hint) it.copy(totalDelayMs = total) else it }

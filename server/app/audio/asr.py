@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -7,6 +8,22 @@ from pathlib import Path
 import numpy as np
 
 from .preprocessing import SAMPLE_RATE
+
+
+MIN_AVG_LOGPROB = -1.0
+SUBTITLE_ARTIFACTS = re.compile(r"(дякую|дякуємо|спасибі|спасибо) за (перегляд|просмотр)|субтитр|підпи(сатися|суйтесь|шіться) на канал"
+                                r"|подпи(сывайтесь|шитесь) на канал|продолжение следует|далі буде", re.IGNORECASE)
+
+
+def normalized(text: str) -> str:
+    return " ".join(re.findall(r"[\w']+", text.lower()))
+
+
+def is_artifact(text: str, prompt: str | None = None) -> bool:
+    if SUBTITLE_ARTIFACTS.search(text):
+        return True
+    words = normalized(text)
+    return len(words.split()) >= 4 and words in normalized(prompt or "")
 
 
 def add_nvidia_dll_dirs() -> None:
@@ -44,6 +61,8 @@ class SpeechRecognizer:
         segments, _ = self._model.transcribe(audio.astype(np.float32), language=self.language,
                                              beam_size=self.beam_size, condition_on_previous_text=False,
                                              vad_filter=False, initial_prompt=prompt or None)
-        text = " ".join(s.text.strip() for s in segments if s.no_speech_prob < 0.6).strip()
+        text = " ".join(s.text.strip() for s in segments
+                        if s.no_speech_prob < 0.6 and s.avg_logprob > MIN_AVG_LOGPROB
+                        and not is_artifact(s.text, prompt)).strip()
         return Transcript(ts=ts, text=text, duration_s=round(len(audio) / SAMPLE_RATE, 2),
                           processing_ms=(time.perf_counter() - started) * 1000)
