@@ -7,7 +7,7 @@ session:
 
 video:
   enabled: true
-  detector_backend: opencv   # opencv | yunet (fast) | retinaface (too slow on CPU)
+  detector_backend: yunet    # yunet (finds tilted faces) | opencv | retinaface (too slow on CPU)
   classifier: hsemotion      # hsemotion | deepface
   hsemotion_model: enet_b2_7 # enet_b2_7 | enet_b0_8_best_afew | enet_b0_8_best_vgaf
   face_margin: 0.1           # crop margin around the detected face, share of its width
@@ -28,6 +28,7 @@ audio:
   target_level_db: -20       # slow gain control: loud speech frames are brought to this level
   max_gain_db: 30
   noise_margin_db: 6         # speech must be this much above the running noise floor
+  analysis_window_s: 2.0     # incoming chunks are joined into windows of this length for emotion and prosody
   voice_model: emotion2vec/emotion2vec_plus_large   # or emotion2vec/emotion2vec_plus_base
   voice_device: cuda:0
   min_speech_s: 0.5          # shorter speech in a chunk is not classified
@@ -74,6 +75,7 @@ decision:
   speech_min_interval_s: 2.0 # a finished phrase of the counterpart triggers a hint, not more often than this
   state_hint_modes: [fuzzy]  # modes that also give hints on emotion change without new words
   dialogue_turns: 6          # last phrases of the conversation passed to the LLM
+  draft_hints: true          # show the heard phrase at once, before the LLM reply is ready
   llm:
     enabled: true
     base_url: http://127.0.0.1:11434

@@ -4,10 +4,10 @@ import httpx
 import pytest
 
 from app.config import SERVER_DIR, Settings
-from app.decision.base import STRATEGIES, Decision, StateVector
+from app.decision.base import STRATEGIES, Decision, NegotiationBrief, StateVector
 from app.decision.fuzzy import FuzzyDecision, build_variables, parse_rules
 from app.decision.hybrid import HybridDecision
-from app.decision.llm import LLMDecision, describe_voice
+from app.decision.llm import LLMDecision, describe_voice, mentioned_numbers
 from app.hint import HintPolicy
 
 SETTINGS = Settings()
@@ -141,12 +141,45 @@ def test_number_guard_retries_then_falls_back(fuzzy):
     replies = iter(['{"reply": "Давайте за 8 тисяч.", "tone": "спокійний"}',
                     '{"reply": "Добре, тоді 9 000.", "tone": "спокійний"}'])
     module = llm_with(lambda r: chat_response(next(replies)), fuzzy)
-    decision = module.decide(state("сумнів"), {}, "Співрозмовник: Дорого.", [], "Продаю за 10 000 грн")
+    decision = module.decide(state("сумнів"), {}, "Співрозмовник: Дорого.", [],
+                             NegotiationBrief("Продаю за 10 000 грн"))
     assert decision.source == "llm_fallback" and "invented numbers" in decision.details["error"]
 
 
 def test_number_guard_accepts_numbers_from_context(fuzzy):
     replies = iter(['{"reply": "Ціна 10 тисяч справедлива для такого стану.", "tone": "впевнений"}'])
     module = llm_with(lambda r: chat_response(next(replies)), fuzzy)
-    decision = module.decide(state("сумнів"), {}, "Співрозмовник: Дорого.", [], "Продаю за 10000 грн")
+    decision = module.decide(state("сумнів"), {}, "Співрозмовник: Дорого.", [],
+                             NegotiationBrief("Продаю за 10000 грн"))
     assert decision.source == "llm" and decision.details["retries"] == 0
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("дві тисячі", {2000}), ("дев'ять тисяч", {9000}), ("п’ятнадцять тисяч", {15000}),
+    ("двадцять п'ять тисяч", {25000}), ("за 9 500 або 10 тисяч", {9500, 10000}), ("5 хвилин, 20 %", set()),
+])
+def test_mentioned_numbers(text, expected):
+    assert mentioned_numbers(text) == expected
+
+
+def test_red_line_is_not_revealed_unless_already_said(fuzzy):
+    brief = NegotiationBrief("Продаю велосипед", "10 000 грн", "9 500 грн", "не дешевше 9 000 грн")
+    answers = ['{"reply": "Моя межа — 9 000.", "tone": "спокійний"}', '{"reply": "Можу віддати за 9 500.", "tone": "спокійний"}']
+    replies = iter(answers)
+    decision = llm_with(lambda r: chat_response(next(replies)), fuzzy).decide(
+        state("сумнів"), {}, "Співрозмовник: Дорого.", [], brief)
+    assert decision.reply == "Можу віддати за 9 500." and decision.details["rejected_numbers"] == [9000]
+    replies = iter(answers)
+    decision = llm_with(lambda r: chat_response(next(replies)), fuzzy).decide(
+        state("сумнів"), {}, "Співрозмовник: Даю 9 тисяч.", [], brief)
+    assert decision.details["retries"] == 0
+
+
+def test_counterpart_price_is_not_accepted_when_red_line_is_set(fuzzy):
+    replies = ['{"reply": "Домовились, вісім тисяч.", "tone": "теплий"}'] * 2
+    dialogue = "Я: Прошу 10 000.\nСпіврозмовник: Можу дати вісім тисяч."
+    for red_line, source in (("не дешевше 9 000 грн", "llm_fallback"), ("", "llm")):
+        answers = iter(replies)
+        decision = llm_with(lambda r: chat_response(next(answers)), fuzzy).decide(
+            state("згода"), {}, dialogue, [], NegotiationBrief("Продаю велосипед", red_line=red_line))
+        assert decision.source == source

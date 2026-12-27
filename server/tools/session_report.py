@@ -16,7 +16,8 @@ def main() -> None:
     rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     start = rows[0]
     print(f"{path.name}: режим {start['mode']}, зразок голосу {start.get('voice_profile')}")
-    print(f"контекст: {start.get('context') or '—'}")
+    for key, name in (("context", "контекст"), ("goal", "мета"), ("concessions", "поступки"), ("red_line", "червона лінія")):
+        print(f"{name}: {start.get(key) or '—'}")
     print(dict(collections.Counter(r["event"] for r in rows)))
     for r in rows:
         if r["event"] == "transcript":
@@ -27,6 +28,12 @@ def main() -> None:
                   f"{' на «' + r['heard'] + '»' if r.get('heard') else ''}\n      {r['reply']} ({r['tone']})")
         elif r["event"] == "session_stop":
             print(f"  стоп: кадрів {r['frames']}, проаналізовано {r['frames_analyzed']}, аудіо {r['audio_seconds']} с")
+    for stage, name in (("draft", "фраза на екрані"), ("final", "готова відповідь")):
+        delays = sorted(r["total_ms"] for r in rows if r["event"] == "hint_shown" and r["stage"] == stage
+                        and r["total_ms"] is not None)
+        if delays:
+            print(f"{name} після кінця фрази: медіана {delays[len(delays) // 2]} мс, "
+                  f"мін {delays[0]}, макс {delays[-1]} ({len(delays)} підказок)")
     voice = [r for r in rows if r["event"] == "voice" and r.get("speaker")]
     if voice:
         print("мовці у фрагментах:", dict(collections.Counter(r["speaker"] for r in voice)))

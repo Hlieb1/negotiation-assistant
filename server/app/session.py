@@ -1,5 +1,6 @@
 import asyncio
 import base64
+from dataclasses import asdict
 from datetime import datetime
 from typing import Awaitable, Callable
 
@@ -10,7 +11,9 @@ from pydantic import BaseModel
 from .config import Settings, resolve_path
 from .pipeline import Models, Pipeline
 from .audio.preprocessing import SpeechDetector, pcm16_to_float
-from .protocol import AudioChunk, Enrolled, Error, Mode, SessionControl, Status, VideoFrame, VoiceEnroll, now_ms
+from .decision.base import NegotiationBrief
+from .protocol import (AnyClientMessage, Enrolled, Error, HintShown, Mode, SessionControl, Status, VideoFrame,
+                       VoiceEnroll, now_ms)
 from .session_log import MediaRecorder, SessionLog
 
 POLL_INTERVAL_S = 0.2
@@ -48,17 +51,21 @@ class Session:
     async def send(self, message: BaseModel) -> None:
         await self._send_text(message.model_dump_json())
 
-    async def handle(self, message: VideoFrame | AudioChunk | SessionControl | VoiceEnroll, recv_ms: int) -> None:
+    async def handle(self, message: AnyClientMessage, recv_ms: int) -> None:
         if isinstance(message, VoiceEnroll):
             await self.enroll(message)
             return
         if isinstance(message, SessionControl):
             if message.action == "start":
-                await self.start(message.mode or self.settings.session.default_mode, message.context)
+                await self.start(message.mode or self.settings.session.default_mode,
+                                 NegotiationBrief(message.context, message.goal, message.concessions, message.red_line))
             else:
                 await self.stop()
             return
         if not self.active:
+            return
+        if isinstance(message, HintShown):
+            self.pipeline.hint_shown(message.hint_id, message.stage, message.ts)
             return
         try:
             if isinstance(message, VideoFrame):
@@ -99,7 +106,7 @@ class Session:
         await loop.run_in_executor(self.models.audio_executor, verifier.enroll, speech)
         await self.send(Enrolled(ts=now_ms(), ok=True, speech_s=speech_s, detail="зразок голосу збережено"))
 
-    async def start(self, mode: Mode, context: str = "") -> None:
+    async def start(self, mode: Mode, brief: NegotiationBrief = NegotiationBrief()) -> None:
         if self.active:
             await self.stop()
         storage = self.settings.storage
@@ -107,9 +114,9 @@ class Session:
         self.mode = mode
         self.log = SessionLog(resolve_path(storage.log_dir), self.session_id)
         voice_profile = self.models.speaker is not None and self.models.speaker.enrolled
-        self.log.write("session_start", mode=mode, context=context, voice_profile=voice_profile,
+        self.log.write("session_start", mode=mode, **asdict(brief), voice_profile=voice_profile,
                        config=self.settings.model_dump(mode="json"))
-        self.pipeline = Pipeline(mode, self.settings, self.models, self.log.write, context)
+        self.pipeline = Pipeline(mode, self.settings, self.models, self.log.write, brief)
         self.pipeline.start()
         if storage.record_media:
             self.recorder = MediaRecorder(resolve_path(storage.recordings_dir) / self.session_id)
@@ -140,7 +147,10 @@ class Session:
 
     async def _hint_loop(self) -> None:
         while True:
-            await asyncio.sleep(POLL_INTERVAL_S)
-            hint = await self.pipeline.next_hint()
-            if hint is not None:
+            try:
+                await asyncio.wait_for(self.pipeline.wake.wait(), POLL_INTERVAL_S)
+            except TimeoutError:
+                pass
+            self.pipeline.wake.clear()
+            async for hint in self.pipeline.next_hints():
                 await self.send(hint)

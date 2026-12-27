@@ -6,7 +6,7 @@ from pathlib import Path
 import httpx
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from .base import STRATEGIES_UK, Decision, DecisionModule, StateVector
+from .base import STRATEGIES_UK, Decision, DecisionModule, NegotiationBrief, StateVector
 
 RESPONSE_SCHEMA = {
     "type": "object",
@@ -23,11 +23,17 @@ VOICE_PHRASES = {
 
 
 DIGITS = re.compile(r"(\d[\d ]*\d|\d)(?:[.,]\d+)?\s*(тис)?", re.IGNORECASE)
-WORDS = re.compile(r"\b(одн\w*|дв\w*|три|чотири|п['’]ять|шість|сім|вісім|дев['’]ять|десять)\s+тис",
-                   re.IGNORECASE)
-WORD_VALUES = {"одн": 1, "дв": 2, "три": 3, "чот": 4, "п'я": 5, "п’я": 5, "шіс": 6, "сім": 7, "віс": 8,
-               "дев": 9, "дес": 10}
+NUMERALS = {"одн": 1, "дв": 2, "три": 3, "трь": 3, "чотир": 4, "п'ят": 5, "шіст": 6, "шест": 6, "сім": 7, "сем": 7,
+            "вісім": 8, "восьм": 8, "дев'ят": 9, "десят": 10, "одинадцят": 11, "дванадцят": 12, "тринадцят": 13,
+            "чотирнадцят": 14, "п'ятнадцят": 15, "шістнадцят": 16, "сімнадцят": 17, "вісімнадцят": 18,
+            "дев'ятнадцят": 19, "двадцят": 20, "тридцят": 30, "сорок": 40, "п'ятдесят": 50, "шістдесят": 60,
+            "сімдесят": 70, "вісімдесят": 80, "дев'яност": 90}
+NUMERAL_STEMS = sorted(NUMERALS, key=len, reverse=True)
 MIN_CHECKED_NUMBER = 100
+
+
+def numeral(word: str) -> int:
+    return next((NUMERALS[stem] for stem in NUMERAL_STEMS if word.startswith(stem)), 0)
 
 
 def mentioned_numbers(text: str) -> set[int]:
@@ -35,13 +41,23 @@ def mentioned_numbers(text: str) -> set[int]:
     for digits, thousands in DIGITS.findall(text):
         value = int(digits.replace(" ", ""))
         values.add(value * 1000 if thousands else value)
-    for word in WORDS.findall(text):
-        values.add(WORD_VALUES.get(word[:3].lower(), 0) * 1000)
+    words = re.findall(r"[\w']+", re.sub("[’ʼ]", "'", text.lower()))
+    for i, word in enumerate(words):
+        if i and word.startswith("тис"):
+            value = numeral(words[i - 1])
+            if i > 1 and 0 < value < 10 and numeral(words[i - 2]) >= 20:
+                value += numeral(words[i - 2])
+            values.add(value * 1000)
     return {v for v in values if v >= MIN_CHECKED_NUMBER}
 
 
-def unsupported_numbers(reply: str, sources: str) -> set[int]:
-    return mentioned_numbers(reply) - mentioned_numbers(sources)
+def allowed_numbers(brief: NegotiationBrief, dialogue: str) -> set[int]:
+    said = mentioned_numbers(dialogue)
+    red_line = mentioned_numbers(brief.red_line)
+    if red_line:
+        mine = "\n".join(line for line in dialogue.splitlines() if line.startswith("Я: "))
+        said = mentioned_numbers(mine) | (said & red_line)
+    return mentioned_numbers(brief.speakable()) | said
 
 
 class LLMReply(BaseModel):
@@ -73,10 +89,11 @@ def last_counterpart_phrase(dialogue: str) -> str:
 
 
 def describe_situation(state: StateVector, voice_features: dict, dialogue: str, history: list[Decision],
-                       strategy: str | None, tone: str | None, context: str = "") -> str:
+                       strategy: str | None, tone: str | None,
+                       brief: NegotiationBrief = NegotiationBrief()) -> str:
     others = ", ".join(f"{name} {degree:.2f}" for name, degree in
                        sorted(state.degrees.items(), key=lambda kv: kv[1], reverse=True) if name != state.name)
-    lines = [f"Контекст переговорів від користувача: {context}" if context else "Контекст переговорів не задано."]
+    lines = [brief.describe()]
     lines.append(f"Розмова (останні репліки):\n{dialogue}" if dialogue else "Слова розмови поки не розпізнано.")
     last = last_counterpart_phrase(dialogue)
     if last:
@@ -142,26 +159,27 @@ class LLMDecision(DecisionModule):
         except (ValidationError, KeyError, ValueError) as exc:
             raise LLMError(f"invalid response: {str(exc)[:200]}") from exc
 
-    def generate_checked(self, situation: str, sources: str) -> tuple[LLMReply, dict]:
+    def generate_checked(self, situation: str, allowed: set[int]) -> tuple[LLMReply, dict]:
         answer = self.generate(situation)
-        invented = unsupported_numbers(answer.reply, sources)
+        invented = mentioned_numbers(answer.reply) - allowed
         if not invented:
             return answer, {"retries": 0}
         note = ", ".join(str(n) for n in sorted(invented))
-        answer = self.generate(f"{situation}\nУВАГА: у попередньому варіанті були числа {note}, яких немає ні в "
-                               f"контексті, ні в розмові. Не називай їх і не пропонуй нових цін.")
-        still = unsupported_numbers(answer.reply, sources)
+        answer = self.generate(f"{situation}\nУВАГА: у попередньому варіанті були числа {note}, які не можна "
+                               f"називати: вони вигадані або суперечать червоній лінії. Не називай їх, не "
+                               f"погоджуйся на них і не пропонуй нових цін.")
+        still = mentioned_numbers(answer.reply) - allowed
         if still:
             raise LLMError(f"invented numbers: {sorted(still)}")
         return answer, {"retries": 1, "rejected_numbers": sorted(invented)}
 
     def decide(self, state: StateVector, voice_features: dict, transcript: str,
-               history: list[Decision], context: str = "") -> Decision:
+               history: list[Decision], brief: NegotiationBrief = NegotiationBrief()) -> Decision:
         started = time.perf_counter()
         try:
             answer, check = self.generate_checked(
-                describe_situation(state, voice_features, transcript, history, None, None, context),
-                f"{context}\n{transcript}")
+                describe_situation(state, voice_features, transcript, history, None, None, brief),
+                allowed_numbers(brief, transcript))
         except LLMError as exc:
             decision = self.fallback.decide(state, voice_features, transcript, history)
             decision.source = f"{self.name}_fallback"

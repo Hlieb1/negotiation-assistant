@@ -47,28 +47,3 @@ class SpeechRecognizer:
         text = " ".join(s.text.strip() for s in segments if s.no_speech_prob < 0.6).strip()
         return Transcript(ts=ts, text=text, duration_s=round(len(audio) / SAMPLE_RATE, 2),
                           processing_ms=(time.perf_counter() - started) * 1000)
-
-
-class UtteranceBuffer:
-    def __init__(self, min_pause_s: float = 0.6, max_utterance_s: float = 10.0):
-        self.min_pause_s = min_pause_s
-        self.max_samples = int(max_utterance_s * SAMPLE_RATE)
-        self._chunks: list[np.ndarray] = []
-        self._start_ts: int | None = None
-
-    def add(self, speech: np.ndarray, trailing_silence_s: float, ts: int) -> tuple[np.ndarray, int] | None:
-        if len(speech):
-            if self._start_ts is None:
-                self._start_ts = ts
-            self._chunks.append(speech)
-        size = sum(len(c) for c in self._chunks)
-        if size and (trailing_silence_s >= self.min_pause_s or size >= self.max_samples):
-            return self.flush()
-        return None
-
-    def flush(self) -> tuple[np.ndarray, int] | None:
-        if not self._chunks:
-            return None
-        utterance = (np.concatenate(self._chunks), self._start_ts)
-        self._chunks, self._start_ts = [], None
-        return utterance

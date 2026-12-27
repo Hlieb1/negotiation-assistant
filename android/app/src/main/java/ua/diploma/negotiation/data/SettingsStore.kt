@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import ua.diploma.negotiation.net.Brief
 import ua.diploma.negotiation.net.Mode
 
 data class AppSettings(
@@ -16,7 +17,7 @@ data class AppSettings(
     val mode: Mode = Mode.FUZZY,
     val backCamera: Boolean = true,
     val sendFps: Int = 4,
-    val context: String = "",
+    val brief: Brief = Brief(),
 ) {
     val url: String get() = "ws://${host.trim()}:$port/ws"
 }
@@ -32,7 +33,12 @@ class SettingsStore(private val context: Context) {
             mode = Mode.entries.firstOrNull { it.wire == prefs[MODE] } ?: defaults.mode,
             backCamera = prefs[BACK_CAMERA] ?: defaults.backCamera,
             sendFps = prefs[SEND_FPS] ?: defaults.sendFps,
-            context = prefs[CONTEXT] ?: defaults.context,
+            brief = Brief(
+                context = prefs[CONTEXT].orEmpty(),
+                goal = prefs[GOAL].orEmpty(),
+                concessions = prefs[CONCESSIONS].orEmpty(),
+                redLine = prefs[RED_LINE].orEmpty(),
+            ),
         )
     }
 
@@ -43,7 +49,10 @@ class SettingsStore(private val context: Context) {
             prefs[MODE] = settings.mode.wire
             prefs[BACK_CAMERA] = settings.backCamera
             prefs[SEND_FPS] = settings.sendFps
-            prefs[CONTEXT] = settings.context
+            prefs[CONTEXT] = settings.brief.context
+            prefs[GOAL] = settings.brief.goal
+            prefs[CONCESSIONS] = settings.brief.concessions
+            prefs[RED_LINE] = settings.brief.redLine
         }
     }
 
@@ -54,5 +63,8 @@ class SettingsStore(private val context: Context) {
         val BACK_CAMERA = booleanPreferencesKey("back_camera")
         val SEND_FPS = intPreferencesKey("send_fps")
         val CONTEXT = stringPreferencesKey("context")
+        val GOAL = stringPreferencesKey("goal")
+        val CONCESSIONS = stringPreferencesKey("concessions")
+        val RED_LINE = stringPreferencesKey("red_line")
     }
 }

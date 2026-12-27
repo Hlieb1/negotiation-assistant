@@ -39,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import ua.diploma.negotiation.capture.AudioStreamer
 import ua.diploma.negotiation.net.ConnectionStatus
 import ua.diploma.negotiation.net.Hint
 
@@ -98,7 +100,7 @@ fun SessionScreen(state: UiState, viewModel: SessionViewModel) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp)) {
             StatusBar(state, onSettings = viewModel::openSettings)
             Spacer(Modifier.weight(1f))
-            HintCard(state.hint, state.running)
+            HintCard(state.hint, state.running, state.totalDelayMs, viewModel::onHintShown)
             Spacer(Modifier.height(12.dp))
             state.message?.let {
                 Text(it, color = Color.White, style = MaterialTheme.typography.bodySmall)
@@ -150,7 +152,7 @@ private fun StatusBar(state: UiState, onSettings: () -> Unit) {
                     Box(Modifier.size(10.dp).clip(CircleShape).background(Color.Red))
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        "Аналіз · кадрів ${state.framesSent} · аудіо ${state.audioChunksSent * 2} с",
+                        "Аналіз · кадрів ${state.framesSent} · аудіо ${state.audioChunksSent * AudioStreamer.CHUNK_MS / 1000} с",
                         color = Color.White, fontSize = 13.sp,
                     )
                 }
@@ -175,7 +177,13 @@ private fun Chip(color: Color, text: String) {
 }
 
 @Composable
-private fun HintCard(hint: Hint?, running: Boolean) {
+private fun HintCard(hint: Hint?, running: Boolean, totalDelayMs: Long?, onShown: (Hint, Long) -> Unit) {
+    LaunchedEffect(hint) {
+        if (hint != null) {
+            withFrameNanos {}
+            onShown(hint, System.currentTimeMillis())
+        }
+    }
     Column(
         Modifier
             .fillMaxWidth()
@@ -196,7 +204,9 @@ private fun HintCard(hint: Hint?, running: Boolean) {
             Spacer(Modifier.width(8.dp))
             Text(hint.state.replaceFirstChar { it.uppercase() }, color = color, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.weight(1f))
-            Text("${hint.latencyMs} мс", color = Color(0xFF90A4AE), fontSize = 13.sp)
+            if (totalDelayMs != null) {
+                Text("через %.1f с після фрази".format(totalDelayMs / 1000.0), color = Color(0xFF90A4AE), fontSize = 13.sp)
+            }
         }
         Spacer(Modifier.height(6.dp))
         LinearProgressIndicator(
@@ -210,9 +220,19 @@ private fun HintCard(hint: Hint?, running: Boolean) {
             Text("Співрозмовник: «${hint.heard}»", color = Color(0xFFB0BEC5), fontSize = 15.sp)
         }
         Spacer(Modifier.height(10.dp))
-        Text(hint.reply, color = Color.White, fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.Medium)
-        Spacer(Modifier.height(8.dp))
-        Text("Тон: ${hint.tone}", color = Color(0xFFFFCC80), fontSize = 18.sp)
+        if (hint.draft) {
+            Text("Готую відповідь…", color = Color(0xFFCFD8DC), fontSize = 22.sp)
+        } else {
+            Text(hint.reply, color = Color.White, fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.Medium)
+        }
+        if (hint.strategy.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text("Порада: ${hint.strategy}", color = Color(0xFF80CBC4), fontSize = 18.sp)
+        }
+        if (hint.tone.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text("Тон: ${hint.tone}", color = Color(0xFFFFCC80), fontSize = 18.sp)
+        }
     }
 }
 
@@ -243,7 +263,7 @@ private fun ConsentDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
                 Text(
                     "Застосунок знімає обличчя і записує голос співрозмовника, щоб оцінити його емоційний стан. " +
                         "Перед початком повідомте співрозмовника про аналіз і отримайте його згоду. " +
-                        "Відео і звук не зберігаються, на ноутбук передаються лише для аналізу в реальному часі."
+                        "Відео і звук не зберігаються. Розпізнаний текст розмови й оцінки стану записуються в журнал на ноутбуці."
                 )
                 Spacer(Modifier.height(12.dp))
                 Row(

@@ -1,7 +1,6 @@
 import numpy as np
 import pytest
 
-from app.audio.asr import UtteranceBuffer
 from app.audio.features import pause_stats, voice_features
 from app.audio.preprocessing import SAMPLE_RATE, SpeechDetector, SpeechSegment
 from app.audio.voice_emotion import to_emotion_vector
@@ -60,18 +59,6 @@ def test_emotion2vec_labels_map_to_seven_emotions():
     assert unknown == pytest.approx(0.2)
     assert probs.sum() == pytest.approx(1.0)
     assert EMOTIONS[int(probs.argmax())] == "happy"
-
-
-def test_utterance_buffer_flushes_on_pause_and_length():
-    buffer = UtteranceBuffer(min_pause_s=0.6, max_utterance_s=3.0)
-    speech = np.ones(SAMPLE_RATE, dtype=np.float32)
-    assert buffer.add(speech, trailing_silence_s=0.1, ts=1000) is None
-    audio, ts = buffer.add(speech, trailing_silence_s=0.8, ts=3000)
-    assert ts == 1000 and len(audio) == 2 * SAMPLE_RATE
-    assert buffer.add(np.zeros(0, dtype=np.float32), trailing_silence_s=2.0, ts=5000) is None
-    for i in range(2):
-        assert buffer.add(speech, 0.0, 7000 + i) is None
-    assert len(buffer.add(speech, 0.0, 9000)[0]) == 3 * SAMPLE_RATE
 
 
 def test_speech_span_padding_is_clipped_to_audio():

@@ -7,9 +7,11 @@
 
 | Тип | Поля | Примітка |
 |---|---|---|
-| `session` | `action`: `start` \| `stop`, `mode`: `fuzzy` \| `llm` \| `hybrid` | `mode` необов'язковий, типово — `session.default_mode` з `config.yaml` |
+| `session` | `action`: `start` \| `stop`, `mode`: `fuzzy` \| `llm` \| `hybrid`, `context`, `goal`, `concessions`, `red_line` | `mode` необов'язковий, типово — `session.default_mode` з `config.yaml`. Текстові поля необов'язкові: про що переговори (до 4000 символів), мета, допустимі поступки, червона лінія (до 1000 символів кожне) |
 | `video_frame` | `ts`, `jpeg_b64` | `ts` — момент зйомки кадру; JPEG 640×480, base64 |
-| `audio_chunk` | `ts`, `pcm16_b64`, `sample_rate` | `ts` — початок фрагмента; PCM 16 біт, моно, little-endian, base64; типово 16000 Гц |
+| `audio_chunk` | `ts`, `pcm16_b64`, `sample_rate` | `ts` — початок фрагмента; PCM 16 біт, моно, little-endian, base64; типово 16000 Гц. Застосунок надсилає фрагменти по 0,5 с, сервер приймає будь-яку довжину |
+| `enroll` | `ts`, `pcm16_b64`, `sample_rate` | зразок голосу користувача (≥ 6 с мовлення); надсилається поза сесією |
+| `hint_shown` | `ts`, `hint_id`, `stage`: `draft` \| `final` | `ts` — момент, коли підказка з'явилася на екрані |
 
 Кадри й аудіо до `session/start` сервер ігнорує.
 
@@ -17,19 +19,34 @@
 
 | Тип | Поля |
 |---|---|
-| `status` | `ts`, `session`: `started` \| `stopped`, `mode`, `session_id` |
-| `hint` | `ts`, `state`, `confidence` (0–1), `reply`, `tone`, `mode`, `latency_ms` |
+| `status` | `ts`, `session`: `started` \| `stopped`, `mode`, `session_id`, `voice_profile` (чи є зразок голосу користувача) |
+| `hint` | `hint_id`, `stage`: `draft` \| `final`, `ts`, `state`, `confidence` (0–1), `reply`, `tone`, `strategy`, `mode`, `trigger`: `speech` \| `state`, `heard` (розпізнана фраза), `phrase_end_ts`, `latency_ms` |
+| `enrolled` | `ts`, `ok`, `speech_s`, `detail` |
 | `error` | `ts`, `detail` |
 
-`latency_ms` рахується на сервері від моменту отримання останніх даних, що вплинули на підказку,
-до моменту надсилання підказки, тому не залежить від розбіжності годинників телефона й ноутбука.
+## Підказка у два кроки
+
+У режимах `llm` і `hybrid` на кожну фразу співрозмовника надходять два повідомлення `hint` з однаковим `hint_id`:
+
+1. `draft` — одразу після розпізнавання: почута фраза і стан, `reply` порожній. У режимі `hybrid` також стратегія й тон від нечіткої логіки.
+2. `final` — готова репліка. Якщо мовна модель не встигла, тут відповідь варіанту А.
+
+У режимі `fuzzy` надходить лише `final`. Перший крок вимикається параметром `decision.draft_hints`.
+
+## Дві затримки
+
+- **Повна затримка** — від кінця фрази співрозмовника до появи підказки на екрані: `hint_shown.ts − phrase_end_ts`. Обидві мітки поставлено за годинником телефона, тому синхронізація годинників не потрібна. Сервер записує її в журнал як `total_ms` (подія `hint_shown`), застосунок показує на екрані.
+- **`latency_ms`** — лише серверна частина: від отримання фрагмента, у якому завершилася фраза (або останніх даних, якщо підказку викликала зміна стану), до надсилання підказки. Не враховує паузу, за якою визначається кінець фрази, накопичення фрагмента й передачу мережею.
 
 ## Приклад
 
 ```json
-{"type": "session", "action": "start", "mode": "fuzzy"}
+{"type": "session", "action": "start", "mode": "hybrid", "context": "Продаю велосипед 2023 року",
+ "goal": "Продати за 10 000 грн", "concessions": "9 500 грн, якщо забере сьогодні", "red_line": "Не дешевше 9 000 грн"}
 {"type": "video_frame", "ts": 1794040623646, "jpeg_b64": "/9j/4AAQ..."}
-{"type": "audio_chunk", "ts": 1794040621646, "pcm16_b64": "AAABAP7/...", "sample_rate": 16000}
-{"type": "hint", "ts": 1794040624012, "state": "сумнів", "confidence": 0.62,
- "reply": "...", "tone": "спокійний, впевнений", "mode": "fuzzy", "latency_ms": 366}
+{"type": "audio_chunk", "ts": 1794040623500, "pcm16_b64": "AAABAP7/...", "sample_rate": 16000}
+{"type": "hint", "hint_id": 1, "stage": "draft", "ts": 1794040624900, "state": "сумнів", "confidence": 0.62, "reply": "",
+ "tone": "спокійний", "strategy": "аргументувати", "mode": "hybrid", "trigger": "speech", "heard": "Це задорого.",
+ "phrase_end_ts": 1794040623800, "latency_ms": 366}
+{"type": "hint_shown", "ts": 1794040624950, "hint_id": 1, "stage": "draft"}
 ```

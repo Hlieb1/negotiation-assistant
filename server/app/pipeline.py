@@ -3,21 +3,22 @@ import logging
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import AsyncIterator, Callable
 
 import numpy as np
 
-from .audio.asr import SpeechRecognizer, Transcript, UtteranceBuffer
+from .audio.asr import SpeechRecognizer, Transcript
 from .audio.features import voice_features
 from .audio.preprocessing import SpeechDetector, pcm16_to_float
 from .audio.speaker import ME, OTHER, UNKNOWN, SpeakerResult, SpeakerVerifier
+from .audio.stream import SpeechStream, Utterance, WindowBuffer, normalize_level
 from .audio.voice_emotion import VoiceEmotionClassifier, VoiceResult
 from .config import Settings, resolve_path
 from .fusion.fusion import LateFusion, ProsodyBaseline
 from .fusion.states import StateMapper, StateStabilizer, load_rules
 from .fusion.sync import synchronize
 from .decision import build_decisions
-from .decision.base import Decision, DecisionModule, StateVector
+from .decision.base import Decision, DecisionModule, NegotiationBrief, StateVector
 from .hint import HintPolicy, build_hint
 from .protocol import Hint, Mode, now_ms
 from .video.face_emotion import EMOTIONS, FaceEmotionRecognizer
@@ -25,7 +26,7 @@ from .video.preprocessing import FrameSampler, prepare_frame
 from .video.smoothing import EmotionSmoother
 
 logger = logging.getLogger("negotiation")
-AUDIO_QUEUE_SIZE = 3
+AUDIO_QUEUE_SIZE = 12
 STATE_LOG_INTERVAL_MS = 1000
 SPEAKER_NAMES = {ME: "Я", OTHER: "Співрозмовник", UNKNOWN: "Невідомий мовець"}
 
@@ -36,6 +37,9 @@ class Turn:
     speaker: str
     text: str
     similarity: float | None = None
+    end_ts: int | None = None
+    recv_ms: int = 0
+    asr_ms: int = 0
 
 
 def format_dialogue(turns: list[Turn]) -> str:
@@ -83,9 +87,13 @@ def load_models(settings: Settings) -> Models:
 
 class Pipeline:
     def __init__(self, mode: Mode, settings: Settings, models: Models, log: Callable[..., None],
-                 context: str = ""):
+                 brief: NegotiationBrief = NegotiationBrief()):
         self.mode = mode
-        self.context = context.strip()
+        self.brief = brief
+        self.asr_prompt = f"{brief.context} {brief.goal}".strip()[:settings.asr.context_prompt_chars]
+        self.wake = asyncio.Event()
+        self._hint_id = 0
+        self._phrase_ends: dict[int, int] = {}
         self.settings = settings
         self.models = models
         self.log = log
@@ -105,7 +113,8 @@ class Pipeline:
         self.speech_detector = SpeechDetector(audio.vad_aggressiveness, audio.vad_frame_ms, audio.min_rms_db,
                                               denoise=audio.denoise, target_level_db=audio.target_level_db,
                                               max_gain_db=audio.max_gain_db, noise_margin_db=audio.noise_margin_db)
-        self.utterances = UtteranceBuffer(settings.asr.min_pause_s, settings.asr.max_utterance_s)
+        self.stream = SpeechStream.from_settings(audio, settings.asr)
+        self.windows = WindowBuffer(audio.analysis_window_s)
         self.frames = 0
         self.frames_analyzed = 0
         self.audio_seconds = 0.0
@@ -172,8 +181,12 @@ class Pipeline:
                 processing_ms=round(result.processing_ms, 1),
             )
 
-    def _analyze_audio(self, samples: np.ndarray, sample_rate: int, ts: int):
-        segment = self.speech_detector.process(pcm16_to_float(samples, sample_rate))
+    def _split_audio(self, samples: np.ndarray, sample_rate: int, ts: int):
+        audio = pcm16_to_float(samples, sample_rate)
+        return self.stream.feed(audio, ts), self.windows.add(audio, ts)
+
+    def _analyze_window(self, window: np.ndarray, ts: int):
+        segment = self.speech_detector.process(window)
         features = voice_features(segment)
         speech = segment.speech_span(self.settings.audio.speech_padding_s)
         verifier = self.models.speaker
@@ -188,54 +201,61 @@ class Pipeline:
         loop = asyncio.get_running_loop()
         while True:
             samples, sample_rate, ts, recv_ms = await self._audio_queue.get()
-            started = now_ms()
-            segment, features, voice, speaker = await loop.run_in_executor(
-                self.models.audio_executor, self._analyze_audio, samples, sample_rate, ts)
-            if segment.has_speech:
-                self._last_speaker = speaker.label
-            self.voice_smoother.add(voice)
-            if "f0_mean_hz" in features and speaker.label != ME:
-                self.prosody_z = self.baseline.zscores(features)
-                self.prosody_ts = ts
-                self.baseline.update(features)
-            self._last_data_ms = recv_ms
-            self.log(
-                "voice",
-                chunk_ts=ts,
-                speaker=speaker.label if segment.has_speech else None,
-                similarity=speaker.similarity,
-                features={k: v for k, v in features.items() if k != "mfcc"},
-                probs=dict(zip(EMOTIONS, np.round(voice.probs, 4).tolist())) if voice.probs is not None else None,
-                unknown=round(voice.unknown, 4),
-                emotion_ms=round(voice.processing_ms, 1),
-                processing_ms=now_ms() - started,
-            )
+            utterances, windows = await loop.run_in_executor(
+                self.models.audio_executor, self._split_audio, samples, sample_rate, ts)
             if self.models.asr is not None:
-                utterance = self.utterances.add(segment.speech_span(self.settings.audio.speech_padding_s),
-                                                 segment.trailing_silence_s(), ts)
-                if utterance is not None:
-                    task = asyncio.create_task(self._transcribe(*utterance, recv_ms))
+                for utterance in utterances:
+                    task = asyncio.create_task(self._transcribe(utterance, recv_ms))
                     self._tasks.append(task)
                     task.add_done_callback(lambda t: t in self._tasks and self._tasks.remove(t))
+            for window, window_ts in windows:
+                await self._process_window(window, window_ts, recv_ms)
 
-    def _transcribe_and_identify(self, audio: np.ndarray, ts: int) -> tuple[Transcript, SpeakerResult]:
-        prompt = self.context[:self.settings.asr.context_prompt_chars] if self.context else None
-        transcript = self.models.asr.transcribe(audio, ts, prompt)
+    async def _process_window(self, window: np.ndarray, ts: int, recv_ms: int) -> None:
+        started = now_ms()
+        segment, features, voice, speaker = await asyncio.get_running_loop().run_in_executor(
+            self.models.audio_executor, self._analyze_window, window, ts)
+        if segment.has_speech:
+            self._last_speaker = speaker.label
+        self.voice_smoother.add(voice)
+        if "f0_mean_hz" in features and speaker.label != ME:
+            self.prosody_z = self.baseline.zscores(features)
+            self.prosody_ts = ts
+            self.baseline.update(features)
+        self._last_data_ms = recv_ms
+        self.log(
+            "voice",
+            chunk_ts=ts,
+            speaker=speaker.label if segment.has_speech else None,
+            similarity=speaker.similarity,
+            features={k: v for k, v in features.items() if k != "mfcc"},
+            probs=dict(zip(EMOTIONS, np.round(voice.probs, 4).tolist())) if voice.probs is not None else None,
+            unknown=round(voice.unknown, 4),
+            emotion_ms=round(voice.processing_ms, 1),
+            processing_ms=now_ms() - started,
+        )
+
+    def _transcribe_and_identify(self, utterance: Utterance) -> tuple[Transcript, SpeakerResult]:
+        audio = normalize_level(utterance.audio, self.settings.audio.target_level_db, self.settings.audio.max_gain_db)
+        transcript = self.models.asr.transcribe(audio, utterance.start_ts, self.asr_prompt or None)
         speaker = self.models.speaker.identify(audio) if self.models.speaker else SpeakerResult(UNKNOWN)
         return transcript, speaker
 
-    async def _transcribe(self, audio: np.ndarray, ts: int, recv_ms: int) -> None:
+    async def _transcribe(self, utterance: Utterance, recv_ms: int) -> None:
         loop = asyncio.get_running_loop()
         transcript, speaker = await loop.run_in_executor(self.models.asr_executor, self._transcribe_and_identify,
-                                                         audio, ts)
+                                                         utterance)
         if transcript.text:
-            turn = Turn(ts=ts, speaker=speaker.label, text=transcript.text, similarity=speaker.similarity)
+            turn = Turn(ts=utterance.start_ts, speaker=speaker.label, text=transcript.text,
+                        similarity=speaker.similarity, end_ts=utterance.end_ts, recv_ms=recv_ms,
+                        asr_ms=now_ms() - recv_ms)
             self.dialogue.append(turn)
             if speaker.label != ME:
                 self._pending_phrase = turn
                 self._last_data_ms = recv_ms
-        self.log("transcript", utterance_ts=ts, text=transcript.text, speaker=speaker.label,
-                 similarity=speaker.similarity, duration_s=transcript.duration_s,
+                self.wake.set()
+        self.log("transcript", utterance_ts=utterance.start_ts, end_ts=utterance.end_ts, text=transcript.text,
+                 speaker=speaker.label, similarity=speaker.similarity, duration_s=transcript.duration_s,
                  processing_ms=round(transcript.processing_ms, 1))
 
     def current_state(self):
@@ -258,13 +278,13 @@ class Pipeline:
                  hesitation=round(fused.hesitation, 3), modalities=fused.modalities,
                  prosody_z={k: round(v, 2) for k, v in fused.prosody_z.items()})
 
-    async def next_hint(self) -> Hint | None:
+    async def next_hints(self) -> AsyncIterator[Hint]:
         now = now_ms()
         if self._last_data_ms is None:
-            return None
+            return
         observation, state = self.current_state()
         if state is None:
-            return None
+            return
         self._log_state(state, now)
         vector = StateVector(name=state.name, degrees=state.degrees, confidence=state.confidence,
                              valence=state.fused.valence, arousal=state.fused.arousal,
@@ -272,22 +292,37 @@ class Pipeline:
         phrase = self._pending_phrase
         if phrase is not None and self.policy.should_hint_on_speech(vector, now):
             self._pending_phrase = None
-            trigger = "speech"
         elif self.mode in self.settings.decision.state_hint_modes and self.policy.should_hint(vector, now):
-            trigger = "state"
+            phrase = None
         else:
-            return None
-        data_ms = self._last_data_ms
-        dialogue = format_dialogue(list(self.dialogue)[-self.settings.decision.dialogue_turns:])
+            return
+        self._hint_id += 1
+        hint_id = self._hint_id
+        since_ms = phrase.recv_ms if phrase else self._last_data_ms
+        about = {"trigger": "speech" if phrase else "state", "heard": phrase.text if phrase else "",
+                 "phrase_end_ts": phrase.end_ts if phrase else None}
+        if phrase and phrase.end_ts is not None:
+            self._phrase_ends[hint_id] = phrase.end_ts
         module = self.models.decisions[self.mode]
-        loop = asyncio.get_running_loop()
-        decision = await loop.run_in_executor(self.models.decision_executor, module.decide, vector,
-                                              state.fused.prosody_z, dialogue, list(self.history), self.context)
+        if phrase and self.settings.decision.draft_hints and self.mode != "fuzzy":
+            strategy, tone = module.preview(vector)
+            draft = Decision(reply="", tone=tone, confidence=vector.confidence, source="draft", strategy=strategy)
+            sent = now_ms()
+            yield build_hint(hint_id, draft, vector, self.mode, sent, sent - since_ms, "draft", **about)
+        dialogue = format_dialogue(list(self.dialogue)[-self.settings.decision.dialogue_turns:])
+        decision = await asyncio.get_running_loop().run_in_executor(
+            self.models.decision_executor, module.decide, vector, state.fused.prosody_z, dialogue,
+            list(self.history), self.brief)
         self.history.append(decision)
         sent = now_ms()
-        heard = phrase.text if trigger == "speech" else ""
-        hint = build_hint(decision, vector, self.mode, sent, sent - data_ms, trigger, heard)
-        self.log("hint", state=vector.name, confidence=hint.confidence, reply=decision.reply, tone=decision.tone,
-                 strategy=decision.strategy, source=decision.source, details=decision.details, trigger=trigger,
-                 heard=heard, dialogue=dialogue, decision_ms=sent - now, latency_ms=hint.latency_ms)
-        return hint
+        hint = build_hint(hint_id, decision, vector, self.mode, sent, sent - since_ms, **about)
+        self.log("hint", hint_id=hint_id, state=vector.name, confidence=hint.confidence, reply=decision.reply,
+                 tone=decision.tone, strategy=decision.strategy, source=decision.source, details=decision.details,
+                 dialogue=dialogue, asr_ms=phrase.asr_ms if phrase else None, decision_ms=sent - now,
+                 latency_ms=hint.latency_ms, **about)
+        yield hint
+
+    def hint_shown(self, hint_id: int, stage: str, shown_ts: int) -> None:
+        phrase_end = self._phrase_ends.get(hint_id)
+        self.log("hint_shown", hint_id=hint_id, stage=stage, shown_ts=shown_ts,
+                 total_ms=shown_ts - phrase_end if phrase_end is not None else None)

@@ -1,4 +1,4 @@
-from .decision.base import Decision, StateVector
+from .decision.base import STRATEGIES_UK, Decision, StateVector
 from .protocol import Hint, Mode
 
 
@@ -33,16 +33,21 @@ class HintPolicy:
         return True
 
 
-def build_hint(decision: Decision, state: StateVector, mode: Mode, now_ms: int, latency_ms: int,
-               trigger: str = "state", heard: str = "") -> Hint:
+def build_hint(hint_id: int, decision: Decision, state: StateVector, mode: Mode, now_ms: int, latency_ms: int,
+               stage: str = "final", trigger: str = "state", heard: str = "",
+               phrase_end_ts: int | None = None) -> Hint:
     return Hint(
+        hint_id=hint_id,
+        stage=stage,
         ts=now_ms,
         state=state.name,
         confidence=round(min(1.0, max(0.0, state.confidence)), 3),
         reply=decision.reply,
         tone=decision.tone,
+        strategy=STRATEGIES_UK.get(decision.strategy, ""),
         mode=mode,
         latency_ms=latency_ms,
         trigger=trigger,
         heard=heard,
+        phrase_end_ts=phrase_end_ts,
     )

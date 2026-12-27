@@ -24,7 +24,7 @@ class SessionSettings(BaseModel):
 
 class VideoSettings(BaseModel):
     enabled: bool = True
-    detector_backend: str = "opencv"
+    detector_backend: str = "yunet"
     classifier: str = "hsemotion"
     hsemotion_model: str = "enet_b2_7"
     face_margin: float = 0.1
@@ -46,6 +46,7 @@ class AudioSettings(BaseModel):
     target_level_db: float | None = -20.0
     max_gain_db: float = 30.0
     noise_margin_db: float = 6.0
+    analysis_window_s: float = 2.0
     voice_model: str = "emotion2vec/emotion2vec_plus_large"
     voice_device: str = "cuda:0"
     min_speech_s: float = 0.5
@@ -107,6 +108,7 @@ class DecisionSettings(BaseModel):
     speech_min_interval_s: float = 2.0
     state_hint_modes: list[str] = ["fuzzy"]
     dialogue_turns: int = 6
+    draft_hints: bool = True
     llm: LLMSettings = LLMSettings()
 
 

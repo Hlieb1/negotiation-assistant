@@ -38,6 +38,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import ua.diploma.negotiation.data.AppSettings
+import ua.diploma.negotiation.net.Brief
 import ua.diploma.negotiation.net.Mode
 
 private const val ENROLL_TEXT = "Добрий день. Я хочу обговорити умови нашої співпраці: терміни, вартість " +
@@ -58,10 +59,18 @@ fun SettingsScreen(
     var mode by remember(settings) { mutableStateOf(settings.mode) }
     var backCamera by remember(settings) { mutableStateOf(settings.backCamera) }
     var sendFps by remember(settings) { mutableStateOf(settings.sendFps.toFloat()) }
-    var context by remember(settings) { mutableStateOf(settings.context) }
+    var context by remember(settings) { mutableStateOf(settings.brief.context) }
+    var goal by remember(settings) { mutableStateOf(settings.brief.goal) }
+    var concessions by remember(settings) { mutableStateOf(settings.brief.concessions) }
+    var redLine by remember(settings) { mutableStateOf(settings.brief.redLine) }
     val portValue = port.toIntOrNull()
     val valid = host.isNotBlank() && portValue != null && portValue in 1..65535
-    val current = { AppSettings(host.trim(), portValue ?: 8000, mode, backCamera, sendFps.toInt(), context.trim()) }
+    val current = {
+        AppSettings(
+            host.trim(), portValue ?: 8000, mode, backCamera, sendFps.toInt(),
+            Brief(context.trim(), goal.trim(), concessions.trim(), redLine.trim()),
+        )
+    }
 
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) onEnroll(current())
@@ -85,15 +94,12 @@ fun SettingsScreen(
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Контекст переговорів", style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(
-                value = context, onValueChange = { if (it.length <= 2000) context = it },
-                placeholder = {
-                    Text("Тема, ваша мета і межі. Напр.: продаю CRM, ціна 60 000 грн/рік, знижка до 10 %, мета — договір цього тижня")
-                },
-                minLines = 3, maxLines = 8,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Text("Підготовка до переговорів", style = MaterialTheme.typography.titleMedium)
+            BriefField("Про що переговори і ваші аргументи", context, 2000, minLines = 3,
+                hint = "Продаю велосипед 2023 року, стан відмінний, торік замінено ланцюг") { context = it }
+            BriefField("Мета", goal, 500, hint = "Продати за 10 000 грн цього тижня") { goal = it }
+            BriefField("Допустимі поступки", concessions, 500, hint = "Знижка до 9 500 грн, якщо забере сьогодні") { concessions = it }
+            BriefField("Червона лінія", redLine, 500, hint = "Не дешевше 9 000 грн, без розстрочки") { redLine = it }
 
             Text("Зразок мого голосу", style = MaterialTheme.typography.titleMedium)
             EnrollmentCard(enrollment, enabled = valid, onRecord = startEnroll)
@@ -138,6 +144,18 @@ fun SettingsScreen(
             ) { Text("Зберегти і перейти до сесії") }
         }
     }
+}
+
+@Composable
+private fun BriefField(
+    label: String, value: String, maxLength: Int, hint: String, minLines: Int = 1, onChange: (String) -> Unit,
+) {
+    OutlinedTextField(
+        value = value, onValueChange = { if (it.length <= maxLength) onChange(it) },
+        label = { Text(label) }, placeholder = { Text(hint) },
+        minLines = minLines, maxLines = 6,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable

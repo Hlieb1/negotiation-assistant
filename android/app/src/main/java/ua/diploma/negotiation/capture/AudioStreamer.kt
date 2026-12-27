@@ -29,7 +29,7 @@ class AudioStreamer(private val onChunk: (ts: Long, pcm16le: ByteArray) -> Unit)
                 onError("Мікрофон недоступний")
                 return@launch
             }
-            val chunk = ShortArray(SAMPLE_RATE * CHUNK_SECONDS)
+            val chunk = ShortArray(SAMPLE_RATE * CHUNK_MS / 1000)
             record.startRecording()
             try {
                 while (isActive) {
@@ -95,7 +95,7 @@ class AudioStreamer(private val onChunk: (ts: Long, pcm16le: ByteArray) -> Unit)
         }
 
         const val SAMPLE_RATE = 16000
-        const val CHUNK_SECONDS = 2
+        const val CHUNK_MS = 500
         private const val CHANNEL = AudioFormat.CHANNEL_IN_MONO
         private const val ENCODING = AudioFormat.ENCODING_PCM_16BIT
     }

@@ -73,8 +73,14 @@ async def receive(ws) -> None:
         message = json.loads(raw)
         kind = message.get("type")
         if kind == "hint":
-            print(f"[{message['state']} | {message['confidence']:.2f} | {message['mode']} | "
-                  f"{message['latency_ms']} мс] {message['reply']} (тон: {message['tone']})")
+            shown = now_ms()
+            await ws.send(json.dumps({"type": "hint_shown", "ts": shown, "hint_id": message["hint_id"],
+                                      "stage": message["stage"]}))
+            delay = f", через {(shown - message['phrase_end_ts']) / 1000:.1f} с після фрази" \
+                if message["phrase_end_ts"] else ""
+            print(f"[{message['state']} | {message['confidence']:.2f} | {message['mode']}{delay}] "
+                  f"{message['reply'] or 'готую відповідь на «' + message['heard'] + '»'} "
+                  f"(порада: {message['strategy'] or '—'}, тон: {message['tone'] or '—'})")
         elif kind == "status":
             print(f"Сесія {message['session_id']}: {message['session']}, режим {message['mode']}")
         elif kind == "error":
@@ -87,7 +93,8 @@ async def run(args: argparse.Namespace) -> None:
     url = f"ws://{args.host}:{args.port}/ws"
     async with websockets.connect(url, max_size=None) as ws:
         print(f"Підключено до {url}. Зупинка: Ctrl+C.")
-        await ws.send(json.dumps({"type": "session", "action": "start", "mode": args.mode}))
+        await ws.send(json.dumps({"type": "session", "action": "start", "mode": args.mode, "context": args.context,
+                                  "goal": args.goal, "concessions": args.concessions, "red_line": args.red_line}))
         stop = asyncio.Event()
         tasks = [asyncio.create_task(receive(ws))]
         if not args.no_video:
@@ -116,7 +123,11 @@ def main() -> None:
     parser.add_argument("--camera", type=int, default=0)
     parser.add_argument("--fps", type=float, default=4.0)
     parser.add_argument("--jpeg-quality", type=int, default=80)
-    parser.add_argument("--chunk-s", type=float, default=2.0)
+    parser.add_argument("--chunk-s", type=float, default=0.5)
+    parser.add_argument("--context", default="", help="про що переговори")
+    parser.add_argument("--goal", default="")
+    parser.add_argument("--concessions", default="")
+    parser.add_argument("--red-line", default="")
     parser.add_argument("--duration", type=float, default=0.0, help="секунд; 0 — до Ctrl+C")
     parser.add_argument("--no-video", action="store_true")
     parser.add_argument("--no-audio", action="store_true")

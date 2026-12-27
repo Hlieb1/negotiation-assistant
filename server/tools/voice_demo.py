@@ -13,9 +13,10 @@ import soundfile as sf
 SERVER_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SERVER_DIR))
 
-from app.audio.asr import SpeechRecognizer, UtteranceBuffer
+from app.audio.asr import SpeechRecognizer
 from app.audio.features import voice_features
 from app.audio.preprocessing import SAMPLE_RATE, SpeechDetector
+from app.audio.stream import SpeechStream, normalize_level
 from app.audio.voice_emotion import VoiceEmotionClassifier
 from app.config import load_settings
 from app.video.face_emotion import EMOTIONS, EMOTIONS_UK
@@ -55,19 +56,23 @@ def describe(features: dict, probs: np.ndarray | None) -> str:
 def run_live(detector, classifier, asr, settings, chunk_s: float) -> None:
     padding = settings.audio.speech_padding_s
     chunks: queue.Queue = queue.Queue()
-    utterances = UtteranceBuffer(settings.asr.min_pause_s, settings.asr.max_utterance_s)
+    stream = SpeechStream.from_settings(settings.audio, settings.asr)
+    position_ms = 0
     with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=int(SAMPLE_RATE * chunk_s),
                         callback=lambda data, *_: chunks.put(data[:, 0].copy())):
         print("Говоріть. Вихід: Ctrl+C.")
         while True:
-            segment = detector.process(chunks.get())
+            chunk = chunks.get()
+            segment = detector.process(chunk)
             features = voice_features(segment)
             result = classifier.predict(segment.speech_span(padding), 0)
             print(describe(features, result.probs))
-            utterance = utterances.add(segment.speech_span(padding), segment.trailing_silence_s(), 0)
-            if utterance is not None and asr is not None:
-                transcript = asr.transcribe(utterance[0], 0)
-                print(f"    текст ({transcript.processing_ms:.0f} мс): {transcript.text or '—'}")
+            for utterance in stream.feed(chunk, position_ms):
+                if asr is not None:
+                    speech = normalize_level(utterance.audio, settings.audio.target_level_db, settings.audio.max_gain_db)
+                    transcript = asr.transcribe(speech, 0)
+                    print(f"    текст ({transcript.processing_ms:.0f} мс): {transcript.text or '—'}")
+            position_ms += int(chunk_s * 1000)
 
 
 def run_scenario(detector, classifier, asr, padding: float, record_s: float, rounds: int) -> None:

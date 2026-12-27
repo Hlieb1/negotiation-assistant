@@ -8,7 +8,16 @@ enum class Mode(val wire: String, val label: String) {
     HYBRID("hybrid", "Гібрид"),
 }
 
+data class Brief(
+    val context: String = "",
+    val goal: String = "",
+    val concessions: String = "",
+    val redLine: String = "",
+)
+
 data class Hint(
+    val id: Int,
+    val draft: Boolean,
     val ts: Long,
     val state: String,
     val confidence: Double,
@@ -18,6 +27,8 @@ data class Hint(
     val latencyMs: Long,
     val trigger: String,
     val heard: String,
+    val strategy: String,
+    val phraseEndTs: Long?,
 )
 
 sealed interface ServerMessage {
@@ -29,12 +40,17 @@ sealed interface ServerMessage {
 }
 
 object Protocol {
-    fun session(action: String, mode: Mode? = null, context: String = ""): String = JSONObject()
+    fun session(action: String, mode: Mode? = null, brief: Brief? = null): String = JSONObject()
         .put("type", "session")
         .put("action", action)
         .apply {
             if (mode != null) put("mode", mode.wire)
-            if (context.isNotBlank()) put("context", context.trim())
+            if (brief != null) {
+                put("context", brief.context.trim())
+                put("goal", brief.goal.trim())
+                put("concessions", brief.concessions.trim())
+                put("red_line", brief.redLine.trim())
+            }
         }
         .toString()
 
@@ -58,11 +74,20 @@ object Protocol {
         .put("sample_rate", sampleRate)
         .toString()
 
+    fun hintShown(hintId: Int, draft: Boolean, shownTs: Long): String = JSONObject()
+        .put("type", "hint_shown")
+        .put("hint_id", hintId)
+        .put("stage", if (draft) "draft" else "final")
+        .put("ts", shownTs)
+        .toString()
+
     fun parse(text: String): ServerMessage? = runCatching {
         val json = JSONObject(text)
         when (json.getString("type")) {
             "hint" -> ServerMessage.HintMessage(
                 Hint(
+                    id = json.getInt("hint_id"),
+                    draft = json.optString("stage") == "draft",
                     ts = json.getLong("ts"),
                     state = json.getString("state"),
                     confidence = json.getDouble("confidence"),
@@ -72,6 +97,8 @@ object Protocol {
                     latencyMs = json.getLong("latency_ms"),
                     trigger = json.optString("trigger", "state"),
                     heard = json.optString("heard", ""),
+                    strategy = json.optString("strategy", ""),
+                    phraseEndTs = if (json.isNull("phrase_end_ts")) null else json.getLong("phrase_end_ts"),
                 )
             )
             "status" -> ServerMessage.Status(

@@ -42,6 +42,7 @@ data class UiState(
     val message: String? = null,
     val framesSent: Int = 0,
     val audioChunksSent: Int = 0,
+    val totalDelayMs: Long? = null,
     val voiceProfile: Boolean? = null,
     val enrollment: Enrollment = Enrollment.Idle,
 )
@@ -63,7 +64,7 @@ class SessionViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { client.messages.collect(::onMessage) }
         client.onConnected = {
             val current = _state.value
-            if (current.running) client.send(Protocol.session("start", current.settings.mode, current.settings.context))
+            if (current.running) client.send(Protocol.session("start", current.settings.mode, current.settings.brief))
         }
     }
 
@@ -81,7 +82,7 @@ class SessionViewModel(app: Application) : AndroidViewModel(app) {
 
     fun start() {
         if (_state.value.running) return
-        _state.update { it.copy(running = true, hint = null, message = null, framesSent = 0, audioChunksSent = 0) }
+        _state.update { it.copy(running = true, hint = null, message = null, framesSent = 0, audioChunksSent = 0, totalDelayMs = null) }
         client.connect(_state.value.settings.url)
         audio.start(viewModelScope) { error -> _state.update { it.copy(message = error) } }
     }
@@ -149,6 +150,12 @@ class SessionViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun onHintShown(hint: Hint, shownTs: Long) {
+        client.send(Protocol.hintShown(hint.id, hint.draft, shownTs))
+        val total = hint.phraseEndTs?.let { shownTs - it }
+        _state.update { if (it.hint == hint) it.copy(totalDelayMs = total) else it }
+    }
+
     private fun sendAudio(ts: Long, pcm: ByteArray) {
         if (!_state.value.running) return
         val payload = Protocol.audioChunk(ts, Base64.encodeToString(pcm, Base64.NO_WRAP), AudioStreamer.SAMPLE_RATE)
@@ -157,7 +164,7 @@ class SessionViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun onMessage(message: ServerMessage) {
         when (message) {
-            is ServerMessage.HintMessage -> _state.update { it.copy(hint = message.hint) }
+            is ServerMessage.HintMessage -> _state.update { it.copy(hint = message.hint, totalDelayMs = null) }
             is ServerMessage.Status -> _state.update {
                 it.copy(
                     message = if (message.session == "started") "Сесію розпочато" else "Сесію завершено",

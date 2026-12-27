@@ -7,7 +7,7 @@ import numpy as np
 import skfuzzy as fuzz
 from skfuzzy import control as ctrl
 
-from .base import STATE_KEYS, STRATEGIES, Decision, DecisionModule, StateVector
+from .base import STATE_KEYS, STRATEGIES, Decision, DecisionModule, NegotiationBrief, StateVector
 
 UNIVERSE = np.linspace(0, 1, 101)
 TONE_LEVELS = ("soft", "neutral", "firm")
@@ -110,7 +110,7 @@ class FuzzyDecision(DecisionModule):
         return strategy, level, activations, round(tone_value, 4)
 
     def decide(self, state: StateVector, voice_features: dict, transcript: str,
-               history: list[Decision], context: str = "") -> Decision:
+               history: list[Decision], brief: NegotiationBrief = NegotiationBrief()) -> Decision:
         strategy, level, activations, tone_value = self.evaluate(state)
         return Decision(
             reply=self.replies.pick(strategy, history),
