@@ -21,6 +21,7 @@ from .decision import build_decisions
 from .decision.base import STATE_KEYS, Decision, DecisionModule, NegotiationBrief, StateVector
 from .hint import HintPolicy, build_hint
 from .reading import ReadingDetector
+from .stance import TEXT_RULES, phrase_stance
 from .protocol import Hint, Mode, now_ms
 from .video.face_emotion import EMOTIONS, FaceEmotionRecognizer
 from .video.preprocessing import FrameSampler, prepare_frame
@@ -123,8 +124,9 @@ class Pipeline:
         fusion = settings.fusion
         rules = load_rules(resolve_path(fusion.rules_path))
         self.fusion = LateFusion(fusion.emotion_weights, fusion.valence_weights, rules["emotion_dimensions"],
-                                 fusion.prosody_arousal_weight)
-        self.state_mapper = StateMapper(rules)
+                                 fusion.prosody_arousal_weight, fusion.smile_conflict_voice, fusion.smile_conflict_weight)
+        self.state_mapper = StateMapper(rules, TEXT_RULES)
+        self._stance: tuple[str | None, int] = (None, 0)
         self.stabilizer = StateStabilizer(fusion.state_switch_margin)
         self.baseline = ProsodyBaseline(fusion.baseline_history, fusion.baseline_min_samples)
         self.prosody_z: dict[str, float] = {}
@@ -257,11 +259,16 @@ class Pipeline:
             self.dialogue.append(turn)
             if speaker.label != ME:
                 self._pending_phrase = turn
+                self._stance = (phrase_stance(transcript.text), utterance.end_ts)
                 self._last_data_ms = recv_ms
                 self.wake.set()
         self.log("transcript", utterance_ts=utterance.start_ts, end_ts=utterance.end_ts, text=transcript.text,
                  speaker=speaker.label, similarity=speaker.similarity, reading=reading, duration_s=transcript.duration_s,
                  processing_ms=round(transcript.processing_ms, 1))
+
+    def _current_stance(self, ts: int) -> str | None:
+        stance, said_ts = self._stance
+        return stance if ts - said_ts <= self.settings.fusion.text_max_age_s * 1000 else None
 
     def current_state(self):
         observation = synchronize(self.face_smoother.current(), self.voice_smoother.current(), self.prosody_z,
@@ -271,7 +278,7 @@ class Pipeline:
         fused = self.fusion.fuse(observation, observation.prosody)
         if fused is None:
             return observation, None
-        return observation, self.stabilizer.update(self.state_mapper.map(fused))
+        return observation, self.stabilizer.update(self.state_mapper.map(fused, self._current_stance(observation.ts)))
 
     def _log_state(self, state, now: int) -> None:
         if state.name == self._logged_state and now - self._logged_state_ms < STATE_LOG_INTERVAL_MS:
@@ -280,7 +287,7 @@ class Pipeline:
         fused = state.fused
         self.log("state", state=state.name, degrees=state.degrees, confidence=state.confidence,
                  emotions=fused.as_dict(), valence=round(fused.valence, 3), arousal=round(fused.arousal, 3),
-                 hesitation=round(fused.hesitation, 3), modalities=fused.modalities,
+                 hesitation=round(fused.hesitation, 3), modalities=fused.modalities, stance=self._stance[0],
                  prosody_z={k: round(v, 2) for k, v in fused.prosody_z.items()})
 
     async def next_hints(self) -> AsyncIterator[Hint]:

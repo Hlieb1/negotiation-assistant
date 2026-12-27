@@ -83,6 +83,9 @@ class FusionSettings(BaseModel):
     valence_weights: dict[str, float] = {"face": 0.4, "voice": 0.6}
     prosody_arousal_weight: float = 0.5
     max_age_s: float = 6.0
+    smile_conflict_voice: float = 0.5
+    smile_conflict_weight: float = 0.3
+    text_max_age_s: float = 10.0
     state_switch_margin: float = 0.05
     baseline_history: int = 30
     baseline_min_samples: int = 3

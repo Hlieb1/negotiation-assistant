@@ -57,10 +57,11 @@ class StateStabilizer:
 
 
 class StateMapper:
-    def __init__(self, rules: dict):
+    def __init__(self, rules: dict, text_rules: dict | None = None):
         self.states = rules["states"]
+        self.text_rules = text_rules or {}
 
-    def map(self, fused: FusedEmotion) -> NegotiationState:
+    def map(self, fused: FusedEmotion, stance: str | None = None) -> NegotiationState:
         probs = dict(zip(EMOTIONS, fused.probs))
         values = signals(fused)
         scores = {
@@ -68,6 +69,11 @@ class StateMapper:
             + sum(w * values[s] for s, w in state.get("signals", {}).items())
             for name, state in self.states.items()
         }
+        effect = self.text_rules.get(stance, {})
+        for state, factor in effect.get("scale", {}).items():
+            scores[state] *= factor
+        for state, bonus in effect.get("add", {}).items():
+            scores[state] += bonus
         total = sum(scores.values()) or 1.0
         degrees = {name: score / total for name, score in scores.items()}
         name = max(degrees, key=degrees.get)

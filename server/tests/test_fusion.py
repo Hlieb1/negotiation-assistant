@@ -5,6 +5,7 @@ from app.config import SERVER_DIR, Settings
 from app.fusion.fusion import FusedEmotion, LateFusion, ProsodyBaseline
 from app.fusion.states import StateMapper, load_rules, signals
 from app.fusion.sync import synchronize
+from app.stance import TEXT_RULES, phrase_stance
 from app.video.face_emotion import EMOTIONS
 from app.video.smoothing import SmoothedEmotion
 
@@ -32,11 +33,11 @@ def test_sync_drops_stale_modality():
 
 
 def test_fusion_weights_and_renormalization():
-    observation = synchronize(emotion("happy"), emotion("angry"), {}, None, "", 6)
+    observation = synchronize(emotion("happy"), emotion("sad"), {}, None, "", 6)
     fused = fusion().fuse(observation, {})
     assert fused.probs[EMOTIONS.index("happy")] == pytest.approx(0.65)
-    assert fused.probs[EMOTIONS.index("angry")] == pytest.approx(0.35)
-    assert fused.valence == pytest.approx(0.4 * 0.8 + 0.6 * -0.8)
+    assert fused.probs[EMOTIONS.index("sad")] == pytest.approx(0.35)
+    assert fused.valence == pytest.approx(0.4 * 0.8 + 0.6 * -0.6)
     face_only = fusion().fuse(synchronize(emotion("happy"), None, {}, None, "", 6), {})
     assert face_only.probs[EMOTIONS.index("happy")] == pytest.approx(1.0)
     assert face_only.coverage == pytest.approx(0.65)
@@ -94,3 +95,29 @@ def test_rules_reject_unknown_terms(tmp_path):
     path.write_text("emotion_dimensions: {}\nstates:\n  x:\n    emotions: {rage: 1}\n", encoding="utf-8")
     with pytest.raises(ValueError, match="rage"):
         load_rules(path)
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Нєт, це занадто багато! 9 000!", "disagreement"),
+    ("НЕТ! 9 000! КАКИЕ 9500? Я заберу ТОЛЬКО ЗА 9!", "disagreement"),
+    ("10 000 – це задорого!", "disagreement"), ("Можу дати 8 000", "disagreement"),
+    ("Мене це не влаштовує", "disagreement"), ("Скільки ви готові понізити ціну?", "disagreement"),
+    ("Добре, за 9 500 заберу сьогодні", "agreement"), ("Домовились!", "agreement"),
+    ("Яка ваша найнижча ціна?", None), ("У якому стані велосипед?", None),
+])
+def test_phrase_stance(text, expected):
+    assert phrase_stance(text) == expected
+
+
+def test_shouting_face_does_not_become_agreement():
+    observation = synchronize(emotion("happy"), emotion("angry"), {}, None, "", 6)
+    assert StateMapper(RULES).map(fusion().fuse(observation, {})).name == "злість"
+
+
+def test_words_change_the_state():
+    fused = fusion().fuse(synchronize(emotion("happy"), None, {}, None, "", 6), {})
+    mapper = StateMapper(RULES, TEXT_RULES)
+    assert mapper.map(fused).name == "згода"
+    assert mapper.map(fused, "disagreement").name == "сумнів"
+    calm = fusion().fuse(synchronize(emotion("neutral"), None, {}, None, "", 6), {})
+    assert mapper.map(calm, "agreement").degrees["згода"] > mapper.map(calm).degrees["згода"]

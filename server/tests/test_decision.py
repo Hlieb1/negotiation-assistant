@@ -172,11 +172,27 @@ def test_red_line_is_not_revealed_unless_already_said(fuzzy):
     replies = iter(answers)
     decision = llm_with(lambda r: chat_response(next(replies)), fuzzy).decide(
         state("сумнів"), {}, "Співрозмовник: Даю 9 тисяч.", [], brief)
-    assert decision.details["retries"] == 0
+    assert decision.details["rejected_numbers"] == [9000]
+
+
+def test_reply_does_not_agree_with_a_refusal_or_repeat_itself(fuzzy):
+    dialogue = "Співрозмовник: Нєт, це занадто багато!"
+    answers = iter(['{"reply": "Погоджуюсь, ціна висока.", "tone": "спокійний"}',
+                    '{"reply": "Ланцюг новий, тому ціна чесна.", "tone": "спокійний"}'])
+    decision = llm_with(lambda r: chat_response(next(answers)), fuzzy).decide(state("злість"), {}, dialogue, [])
+    assert decision.reply.startswith("Ланцюг") and decision.details["false_agreement"]
+    answers = iter(['{"reply": "Погоджуюсь.", "tone": "спокійний"}'] * 2)
+    decision = llm_with(lambda r: chat_response(next(answers)), fuzzy).decide(state("злість"), {}, dialogue, [])
+    assert decision.source == "llm_fallback"
+    answers = iter(['{"reply": "Ланцюг новий, тому ціна чесна.", "tone": "спокійний"}',
+                    '{"reply": "Що для вас найважливіше?", "tone": "спокійний"}'])
+    before = [Decision("Ланцюг новий, тому ціна чесна!", "", 1.0, "llm")]
+    decision = llm_with(lambda r: chat_response(next(answers)), fuzzy).decide(state("злість"), {}, dialogue, before)
+    assert decision.reply == "Що для вас найважливіше?"
 
 
 def test_counterpart_price_is_not_accepted_when_red_line_is_set(fuzzy):
-    replies = ['{"reply": "Домовились, вісім тисяч.", "tone": "теплий"}'] * 2
+    replies = ['{"reply": "Вісім тисяч — добра ціна.", "tone": "теплий"}'] * 2
     dialogue = "Я: Прошу 10 000.\nСпіврозмовник: Можу дати вісім тисяч."
     for red_line, source in (("не дешевше 9 000 грн", "llm_fallback"), ("", "llm")):
         answers = iter(replies)

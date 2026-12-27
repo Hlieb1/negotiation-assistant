@@ -116,7 +116,7 @@ def test_phrase_gives_draft_then_final_with_one_id(mode, stages):
     if mode == "llm":
         assert hints[0].reply == hints[0].strategy == ""
     if mode == "hybrid":
-        assert hints[0].strategy == hints[1].strategy == "закріпити домовленість" and hints[0].tone == hints[1].tone
+        assert hints[0].strategy == hints[1].strategy != "закріпити домовленість" and hints[0].tone == hints[1].tone
     assert logged[-1][0] == "hint_shown" and logged[-1][1]["total_ms"] == 1500
 
 

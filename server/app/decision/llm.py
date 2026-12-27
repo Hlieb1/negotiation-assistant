@@ -1,11 +1,13 @@
 import json
 import re
 import time
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from ..stance import DISAGREEMENT, phrase_stance
 from .base import STRATEGIES_UK, Decision, DecisionModule, NegotiationBrief, StateVector
 
 RESPONSE_SCHEMA = {
@@ -30,6 +32,9 @@ NUMERALS = {"одн": 1, "дв": 2, "три": 3, "трь": 3, "чотир": 4, "
             "сімдесят": 70, "вісімдесят": 80, "дев'яност": 90}
 NUMERAL_STEMS = sorted(NUMERALS, key=len, reverse=True)
 MIN_CHECKED_NUMBER = 100
+SAME_REPLY = 0.9
+AGREEING = re.compile(r"(\bне\s+)?\b(погоджу\w*|погоджен\w*|погодимо\w*|згоден|згодна|домовил\w*|домовлено)\b",
+                      re.IGNORECASE)
 
 
 def numeral(word: str) -> int:
@@ -52,12 +57,18 @@ def mentioned_numbers(text: str) -> set[int]:
 
 
 def allowed_numbers(brief: NegotiationBrief, dialogue: str) -> set[int]:
-    said = mentioned_numbers(dialogue)
-    red_line = mentioned_numbers(brief.red_line)
-    if red_line:
-        mine = "\n".join(line for line in dialogue.splitlines() if line.startswith("Я: "))
-        said = mentioned_numbers(mine) | (said & red_line)
-    return mentioned_numbers(brief.speakable()) | said
+    if mentioned_numbers(brief.red_line):
+        dialogue = "\n".join(line for line in dialogue.splitlines() if line.startswith("Я: "))
+    return mentioned_numbers(brief.speakable()) | mentioned_numbers(dialogue)
+
+
+def agrees(reply: str) -> bool:
+    return any(not match.group(1) for match in AGREEING.finditer(reply))
+
+
+def repeats(reply: str, history: list[Decision]) -> bool:
+    return any(SequenceMatcher(None, reply.lower(), d.reply.lower(), autojunk=False).ratio() >= SAME_REPLY
+               for d in history[-3:])
 
 
 class LLMReply(BaseModel):
@@ -98,6 +109,8 @@ def describe_situation(state: StateVector, voice_features: dict, dialogue: str, 
     last = last_counterpart_phrase(dialogue)
     if last:
         lines.append(f"Дай відповідь саме на останню репліку співрозмовника: «{last}»")
+        if phrase_stance(last) == DISAGREEMENT:
+            lines.append("Співрозмовник НЕ погоджується або торгується. Не кажи, що ти погоджуєшся чи що ви домовилися.")
     lines += [
         f"Стан співрозмовника: {state.name} (ступінь {state.degrees.get(state.name, 0):.2f}, "
         f"впевненість розпізнавання {state.confidence:.2f}). Інші стани: {others}.",
@@ -159,19 +172,32 @@ class LLMDecision(DecisionModule):
         except (ValidationError, KeyError, ValueError) as exc:
             raise LLMError(f"invalid response: {str(exc)[:200]}") from exc
 
-    def generate_checked(self, situation: str, allowed: set[int]) -> tuple[LLMReply, dict]:
+    def generate_checked(self, situation: str, dialogue: str, history: list[Decision],
+                         brief: NegotiationBrief) -> tuple[LLMReply, dict]:
+        allowed = allowed_numbers(brief, dialogue)
+        refused = phrase_stance(last_counterpart_phrase(dialogue)) == DISAGREEMENT
         answer = self.generate(situation)
         invented = mentioned_numbers(answer.reply) - allowed
-        if not invented:
+        notes, rejected = [], {}
+        if invented:
+            rejected["rejected_numbers"] = sorted(invented)
+            notes.append(f"були числа {', '.join(str(n) for n in sorted(invented))}, які не можна називати: вони "
+                         f"вигадані або суперечать червоній лінії. Не погоджуйся на них і не пропонуй нових цін")
+        if refused and agrees(answer.reply):
+            rejected["false_agreement"] = True
+            notes.append("була згода, хоча співрозмовник відмовився. Не погоджуйся, а поясни цінність або запитай")
+        if repeats(answer.reply, history):
+            rejected["repeated"] = True
+            notes.append("повторено попередню підказку. Скажи інше")
+        if not notes:
             return answer, {"retries": 0}
-        note = ", ".join(str(n) for n in sorted(invented))
-        answer = self.generate(f"{situation}\nУВАГА: у попередньому варіанті були числа {note}, які не можна "
-                               f"називати: вони вигадані або суперечать червоній лінії. Не називай їх, не "
-                               f"погоджуйся на них і не пропонуй нових цін.")
+        answer = self.generate(f"{situation}\nУВАГА: у попередньому варіанті " + "; ".join(notes) + ".")
         still = mentioned_numbers(answer.reply) - allowed
         if still:
             raise LLMError(f"invented numbers: {sorted(still)}")
-        return answer, {"retries": 1, "rejected_numbers": sorted(invented)}
+        if refused and agrees(answer.reply):
+            raise LLMError("agrees with a refusal")
+        return answer, {"retries": 1, **rejected}
 
     def decide(self, state: StateVector, voice_features: dict, transcript: str,
                history: list[Decision], brief: NegotiationBrief = NegotiationBrief()) -> Decision:
@@ -179,7 +205,7 @@ class LLMDecision(DecisionModule):
         try:
             answer, check = self.generate_checked(
                 describe_situation(state, voice_features, transcript, history, None, None, brief),
-                allowed_numbers(brief, transcript))
+                transcript, history, brief)
         except LLMError as exc:
             decision = self.fallback.decide(state, voice_features, transcript, history)
             decision.source = f"{self.name}_fallback"

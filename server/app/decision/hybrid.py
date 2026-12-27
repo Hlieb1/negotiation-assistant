@@ -2,7 +2,7 @@ import time
 
 from .base import Decision, DecisionModule, NegotiationBrief, StateVector
 from .fuzzy import FuzzyDecision
-from .llm import LLMDecision, LLMError, allowed_numbers, describe_situation
+from .llm import LLMDecision, LLMError, describe_situation
 
 
 class HybridDecision(DecisionModule):
@@ -23,7 +23,7 @@ class HybridDecision(DecisionModule):
         situation = describe_situation(state, voice_features, transcript, history, base.strategy, base.tone,
                                        brief)
         try:
-            answer, check = self.llm.generate_checked(situation, allowed_numbers(brief, transcript))
+            answer, check = self.llm.generate_checked(situation, transcript, history, brief)
         except LLMError as exc:
             base.source = f"{self.name}_fallback"
             base.details.update(error=str(exc), llm_ms=round((time.perf_counter() - started) * 1000))
