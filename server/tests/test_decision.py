@@ -4,11 +4,13 @@ import httpx
 import pytest
 
 from app.config import SERVER_DIR, Settings
+from app.decision.advice import prepare_advice
 from app.decision.base import STRATEGIES, Decision, NegotiationBrief, StateVector
 from app.decision.fuzzy import FuzzyDecision, build_variables, parse_rules
 from app.decision.hybrid import HybridDecision
-from app.decision.llm import LLMDecision, describe_voice, mentioned_numbers
+from app.decision.llm import LLMDecision, describe_voice, find_problems
 from app.hint import HintPolicy
+from app.prices import mentioned_numbers
 
 SETTINGS = Settings()
 RULES = SERVER_DIR / SETTINGS.decision.fuzzy_rules_path
@@ -143,7 +145,7 @@ def test_number_guard_retries_then_falls_back(fuzzy):
     module = llm_with(lambda r: chat_response(next(replies)), fuzzy)
     decision = module.decide(state("сумнів"), {}, "Співрозмовник: Дорого.", [],
                              NegotiationBrief("Продаю за 10 000 грн"))
-    assert decision.source == "llm_fallback" and "invented numbers" in decision.details["error"]
+    assert decision.source == "llm_fallback" and "price" in decision.details["error"]
 
 
 def test_number_guard_accepts_numbers_from_context(fuzzy):
@@ -167,12 +169,12 @@ def test_red_line_is_not_revealed_unless_already_said(fuzzy):
     answers = ['{"reply": "Моя межа — 9 000.", "tone": "спокійний"}', '{"reply": "Можу віддати за 9 500.", "tone": "спокійний"}']
     replies = iter(answers)
     decision = llm_with(lambda r: chat_response(next(replies)), fuzzy).decide(
-        state("сумнів"), {}, "Співрозмовник: Дорого.", [], brief)
-    assert decision.reply == "Можу віддати за 9 500." and decision.details["rejected_numbers"] == [9000]
+        state("сумнів"), {}, "Співрозмовник: Дорого.\nСпіврозмовник: Все одно дорого.", [], brief)
+    assert decision.reply == "Можу віддати за 9 500." and decision.details["rejected"] == ["price"]
     replies = iter(answers)
     decision = llm_with(lambda r: chat_response(next(replies)), fuzzy).decide(
-        state("сумнів"), {}, "Співрозмовник: Даю 9 тисяч.", [], brief)
-    assert decision.details["rejected_numbers"] == [9000]
+        state("сумнів"), {}, "Співрозмовник: Дорого.\nСпіврозмовник: Даю 8 тисяч.", [], brief)
+    assert decision.details["rejected"] == ["price"]
 
 
 def test_reply_does_not_agree_with_a_refusal_or_repeat_itself(fuzzy):
@@ -180,7 +182,7 @@ def test_reply_does_not_agree_with_a_refusal_or_repeat_itself(fuzzy):
     answers = iter(['{"reply": "Погоджуюсь, ціна висока.", "tone": "спокійний"}',
                     '{"reply": "Ланцюг новий, тому ціна чесна.", "tone": "спокійний"}'])
     decision = llm_with(lambda r: chat_response(next(answers)), fuzzy).decide(state("злість"), {}, dialogue, [])
-    assert decision.reply.startswith("Ланцюг") and decision.details["false_agreement"]
+    assert decision.reply.startswith("Ланцюг") and decision.details["rejected"] == ["false_agreement"]
     answers = iter(['{"reply": "Погоджуюсь.", "tone": "спокійний"}'] * 2)
     decision = llm_with(lambda r: chat_response(next(answers)), fuzzy).decide(state("злість"), {}, dialogue, [])
     assert decision.source == "llm_fallback"
@@ -199,3 +201,50 @@ def test_counterpart_price_is_not_accepted_when_red_line_is_set(fuzzy):
         decision = llm_with(lambda r: chat_response(next(answers)), fuzzy).decide(
             state("згода"), {}, dialogue, [], NegotiationBrief("Продаю велосипед", red_line=red_line))
         assert decision.source == source
+
+
+BIKE = NegotiationBrief("Продаю велосипед, торік замінено ланцюг", "Продати за 10 000 грн",
+                        "9 500 грн, якщо забере сьогодні", "Не дешевше 9 500 грн, без розстрочки")
+
+
+@pytest.mark.parametrize("dialogue, concession", [
+    ("Співрозмовник: Дорого.", False),
+    ("Співрозмовник: Дорого.\nСпіврозмовник: Ні, давайте за 9.", True),
+    ("Співрозмовник: Або дев'ять, або я пішов.", True),
+    ("Співрозмовник: Дорого.\nСпіврозмовник: Добре, беру за десять тисяч.", False),
+    ("Я: Можу за 9 500.\nСпіврозмовник: А який стан?", True),
+    ("Співрозмовник: А який стан?", False),
+])
+def test_concession_is_kept_until_it_is_needed(dialogue, concession):
+    advice = prepare_advice(dialogue, [], BIKE, "нейтральний")
+    assert advice.concession is concession
+    assert (9500 in advice.allowed) is concession
+    assert ("9 500" in advice.brief.describe()) is concession
+
+
+@pytest.mark.parametrize("reply, problem", [
+    ("Добре, візьму за дев'ять.", "price"), ("Можу знизити ціну.", "discount"), ("Додам ще кілька аксесуарів.", "claim"),
+    ("Погоджуюсь, ціна висока.", "false_agreement"), ("Заберу сьогодні за 10 000.", "role"), ("Да, це так.", "language"),
+])
+def test_bad_replies_are_found(reply, problem):
+    assert problem in find_problems(reply, [], prepare_advice("Співрозмовник: Дорого.", [], BIKE, "сумнів"))
+
+
+def test_good_reply_has_no_problems():
+    advice = prepare_advice("Співрозмовник: Дорого.", [], BIKE, "сумнів")
+    assert find_problems("Розумію. Торік замінено ланцюг, тому прошу 10 000.", [], advice) == {}
+
+
+def test_question_about_agreement_is_not_an_agreement():
+    advice = prepare_advice("Співрозмовник: Дорого.", [], BIKE, "сумнів")
+    assert find_problems("За якої умови ви погодилися б сьогодні?", [], advice) == {}
+    assert "false_agreement" in find_problems("Погодились, забирайте.", [], advice)
+
+
+def test_a_smile_without_words_does_not_close_the_deal(fuzzy):
+    happy = state("згода")
+    happy.agreed = False
+    assert fuzzy.decide(happy, {}, "", []).strategy == "argue"
+    angry = state("злість")
+    angry.agreed = True
+    assert fuzzy.decide(angry, {}, "", []).strategy == "close"

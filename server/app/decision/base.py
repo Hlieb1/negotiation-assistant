@@ -21,6 +21,7 @@ class StateVector:
     valence: float = 0.0
     arousal: float = 0.5
     hesitation: float = 0.0
+    agreed: bool | None = None
 
 
 @dataclass

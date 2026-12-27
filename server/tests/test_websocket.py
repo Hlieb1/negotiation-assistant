@@ -48,7 +48,7 @@ def test_session_round_trip(tmp_path):
         hint = ws.receive_json()
         assert hint["type"] == "hint" and hint["mode"] == "fuzzy" and hint["latency_ms"] >= 0
         assert hint["state"] == "згода" and hint["confidence"] > 0.3
-        assert hint["reply"] in REPLIES["close"] and hint["tone"] == "впевнений, чіткий"
+        assert hint["reply"] in REPLIES["argue"]
 
         pcm = base64.b64encode(np.zeros(32000, dtype="<i2").tobytes()).decode()
         ws.send_text(json.dumps({"type": "audio_chunk", "ts": 2, "pcm16_b64": pcm}))
@@ -59,7 +59,7 @@ def test_session_round_trip(tmp_path):
     lines = [json.loads(line) for line in next((tmp_path / "logs").glob("*.jsonl")).read_text("utf-8").splitlines()]
     assert lines[0]["event"] == "session_start"
     hints = [line for line in lines if line["event"] == "hint"]
-    assert len(hints) == 1 and hints[0]["source"] == "fuzzy" and hints[0]["strategy"] == "close"
+    assert len(hints) == 1 and hints[0]["source"] == "fuzzy" and hints[0]["strategy"] == "argue"
     assert lines[-1]["event"] == "session_stop"
     assert lines[-1]["frames"] == 1 and lines[-1]["audio_seconds"] == 2.0
     assert len(list((tmp_path / "rec").rglob("*.jpg"))) == 1

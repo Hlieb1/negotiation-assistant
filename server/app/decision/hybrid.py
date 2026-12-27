@@ -1,8 +1,9 @@
 import time
 
+from .advice import prepare_advice
 from .base import Decision, DecisionModule, NegotiationBrief, StateVector
 from .fuzzy import FuzzyDecision
-from .llm import LLMDecision, LLMError, describe_situation
+from .llm import LLMDecision, LLMError, describe_situation, fallback_reply
 
 
 class HybridDecision(DecisionModule):
@@ -20,11 +21,14 @@ class HybridDecision(DecisionModule):
                history: list[Decision], brief: NegotiationBrief = NegotiationBrief()) -> Decision:
         base = self.fuzzy.decide(state, voice_features, transcript, history)
         started = time.perf_counter()
+        advice = prepare_advice(transcript, history, brief, state.name)
+        base.details["intent"] = advice.intent
         situation = describe_situation(state, voice_features, transcript, history, base.strategy, base.tone,
-                                       brief)
+                                       brief, advice)
         try:
-            answer, check = self.llm.generate_checked(situation, transcript, history, brief)
+            answer, check = self.llm.generate_checked(situation, history, advice)
         except LLMError as exc:
+            base.reply = fallback_reply(advice, history) or base.reply
             base.source = f"{self.name}_fallback"
             base.details.update(error=str(exc), llm_ms=round((time.perf_counter() - started) * 1000))
             return base

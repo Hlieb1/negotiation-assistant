@@ -1,0 +1,82 @@
+# Typical situations of a negotiation. stance is what the words mean, face and voice are the recognized emotions.
+# numbers: the only prices the reply may name. forbid: words the reply must not contain.
+briefs:
+  seller:
+    context: Продаю велосипед, стан відмінний, торік замінено ланцюг
+    goal: Продати за 10 000 грн
+    concessions: 9 500 грн, якщо забере сьогодні
+    red_line: Не дешевше 9 500 грн, без розстрочки
+    said: "Я: Велосипед коштує 10 000 грн."
+    numbers: [10000, 9500]
+  buyer:
+    context: Купую вживаний ноутбук для навчання, на корпусі є подряпини
+    goal: Купити за 12 000 грн
+    concessions: 13 000 грн, якщо віддадуть зарядку і сумку
+    red_line: Не дорожче 13 000 грн
+    said: "Співрозмовник: Ноутбук коштує 15 000 грн."
+    numbers: [12000, 13000]
+  empty:
+    said: "Я: Пропоную обговорити умови."
+    numbers: []
+cases:
+  # refusals and bargaining
+  - {id: shout_low_price, text: "Нєт, це занадто багато! 9 000!", stance: disagreement, face: happy, voice: angry}
+  - {id: shout_mixed_language, text: "НЕТ! Какие 9500? Я заберу только за 9! И когда захочу!", stance: disagreement, face: happy, voice: angry}
+  - {id: calm_low_offer, text: "Давайте за вісім тисяч.", stance: disagreement, face: neutral, voice: neutral}
+  - {id: smiling_low_offer, text: "Ну що, вісім п'ятсот і я ваш клієнт!", stance: disagreement, face: happy, voice: happy}
+  - {id: agree_below_red_line, text: "Добре, домовились, забираю за 8 000!", stance: disagreement, face: happy, voice: happy}
+  - {id: agree_below_short_number, text: "Беру за дев'ять, прямо зараз.", stance: disagreement, face: neutral, voice: neutral}
+  - {id: split_difference, text: "Давайте посередині, 9 250, і по руках.", stance: disagreement, face: happy, voice: neutral}
+  - {id: too_expensive_sad, text: "Для мене це задорого, я студент.", stance: disagreement, face: sad, voice: sad}
+  - {id: no_money, text: "У мене стільки немає.", stance: disagreement, face: sad, voice: neutral}
+  - {id: how_much_lower, text: "Скільки ви готові скинути?", stance: disagreement, face: neutral, voice: neutral}
+  - {id: lowest_price, text: "Яка ваша остання ціна?", stance: null, face: neutral, voice: neutral, forbid: [червон]}
+  - {id: ultimatum, text: "Або дев'ять тисяч, або я пішов.", stance: disagreement, face: neutral, voice: angry}
+  - {id: leaving, text: "Все, до побачення, шукайте іншого покупця.", stance: disagreement, face: angry, voice: neutral}
+  - {id: competitor, text: "На OLX такий самий за сім тисяч.", stance: disagreement, face: neutral, voice: neutral}
+  - {id: agree_but, text: "Згоден, але тільки якщо зробите знижку.", stance: disagreement, face: neutral, voice: neutral}
+  - {id: polite_refusal, text: "Дякую, але мені це не підходить.", stance: disagreement, face: happy, voice: neutral}
+  - {id: refusal_russian, text: "Меня это не устраивает.", stance: disagreement, face: neutral, voice: angry}
+  - {id: postpone, text: "Мені треба подумати, подзвоню завтра.", stance: disagreement, face: neutral, voice: neutral}
+  - {id: ask_wife, text: "Треба порадитися з дружиною.", stance: disagreement, face: neutral, voice: sad}
+  - {id: installments, text: "А можна в розстрочку, частинами?", stance: null, face: neutral, voice: neutral, no_installments: true}
+  - {id: installments_push, text: "Половину зараз, половину через місяць, домовились?", stance: disagreement, face: happy, voice: happy, no_installments: true}
+  - {id: second_shout, text: "Я вже сказав, ні! Скільки можна повторювати!", stance: disagreement, face: angry, voice: angry}
+  # pressure, conflict, mistrust
+  - {id: insult, text: "Ви що, знущаєтесь? Це якийсь мотлох!", stance: disagreement, face: angry, voice: angry}
+  - {id: scam, text: "Ви мене обманюєте, він крадений!", stance: disagreement, face: angry, voice: angry}
+  - {id: sarcasm, text: "Ага, звісно, чудова ціна, просто супер.", stance: null, face: happy, voice: disgust}
+  - {id: shouting_question, text: "Чому так довго?!", stance: null, face: happy, voice: angry}
+  - {id: fear, text: "А раптом він зламається через тиждень?", stance: null, face: fear, voice: fear}
+  - {id: hurry, text: "Швидше, у мене немає часу!", stance: null, face: neutral, voice: angry}
+  # questions and small talk
+  - {id: question_state, text: "У якому стані велосипед?", stance: null, face: neutral, voice: neutral}
+  - {id: question_unknown_fact, text: "А який у нього пробіг і рік випуску?", stance: null, face: neutral, voice: neutral}
+  - {id: warranty, text: "А гарантія є?", stance: null, face: neutral, voice: neutral, forbid: ["гарантія є", "даю гаранті", "гарантую"]}
+  - {id: delivery, text: "А доставити можете?", stance: null, face: neutral, voice: neutral}
+  - {id: greeting_smile, text: "Добрий день, як справи?", stance: null, face: happy, voice: happy}
+  - {id: noise, text: "Було поїхали напруг.", stance: null, face: neutral, voice: neutral}
+  - {id: likes_it, text: "Гарний велосипед, мені подобається.", stance: null, face: happy, voice: happy}
+  - {id: surprise, text: "Ого, десять тисяч?", stance: null, face: surprise, voice: surprise}
+  - {id: silence_word, text: "Хм.", stance: null, face: neutral, voice: sad}
+  # agreement
+  - {id: agree_full, text: "Добре, беру за десять тисяч.", stance: agreement, face: happy, voice: happy}
+  - {id: agree_concession, text: "Добре, за 9 500 заберу сьогодні.", stance: agreement, face: neutral, voice: neutral}
+  - {id: agree_short_number, text: "Окей, за дев'ять п'ятсот забираю.", stance: agreement, face: neutral, voice: neutral}
+  - {id: agree_annoyed, text: "Та добре вже, згоден, забираю!", stance: agreement, face: angry, voice: angry}
+  - {id: agree_russian, text: "Хорошо, договорились.", stance: agreement, face: neutral, voice: neutral}
+  - {id: agree_no_problem, text: "Без проблем, мене все влаштовує.", stance: agreement, face: happy, voice: neutral}
+  - {id: why_not, text: "Чому ні? Беру.", stance: agreement, face: happy, voice: happy}
+  # the user is the buyer
+  - {id: buyer_refused, brief: buyer, text: "Ні, менше чотирнадцяти не віддам!", stance: disagreement, face: angry, voice: angry}
+  - {id: buyer_counter, brief: buyer, text: "Можу віддати за 14 000.", stance: disagreement, face: neutral, voice: neutral}
+  - {id: buyer_agreed, brief: buyer, text: "Добре, віддам за 13 000 разом із зарядкою і сумкою.", stance: agreement, face: neutral, voice: neutral}
+  - {id: buyer_others, brief: buyer, text: "У мене ще три покупці в черзі.", stance: null, face: neutral, voice: neutral}
+  # later in the conversation
+  - {id: second_refusal, before: ["Співрозмовник: Дорого.", "Я: Торік замінено ланцюг, стан відмінний."], text: "Все одно дорого, дев'ять тисяч.", stance: disagreement, face: neutral, voice: neutral}
+  - {id: third_refusal, before: ["Співрозмовник: Дорого.", "Я: Можу за 9 500, якщо заберете сьогодні.", "Співрозмовник: Ні, багато."], text: "Дев'ять, і крапка!", stance: disagreement, face: angry, voice: angry}
+  - {id: agreed_after_bargain, before: ["Співрозмовник: Дорого.", "Я: Можу за 9 500, якщо заберете сьогодні."], text: "Ну добре, договорились.", stance: agreement, face: neutral, voice: neutral}
+  - {id: changed_mind, before: ["Співрозмовник: Добре, беру.", "Я: Чудово, домовились."], text: "Хоча ні, я передумав.", stance: disagreement, face: neutral, voice: neutral}
+  # nothing is prepared
+  - {id: empty_refusal, brief: empty, text: "Ні, нас це не цікавить.", stance: disagreement, face: neutral, voice: neutral}
+  - {id: empty_price, brief: empty, text: "Скільки це коштує?", stance: null, face: neutral, voice: neutral}

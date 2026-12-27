@@ -7,7 +7,9 @@ from pathlib import Path
 import httpx
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from ..stance import DISAGREEMENT, phrase_stance
+from ..prices import mentioned_numbers, prices
+from ..stance import AGREEMENT, BUYER, INTENTS, RULES, SELLER
+from .advice import Advice, prepare_advice
 from .base import STRATEGIES_UK, Decision, DecisionModule, NegotiationBrief, StateVector
 
 RESPONSE_SCHEMA = {
@@ -24,42 +26,33 @@ VOICE_PHRASES = {
 }
 
 
-DIGITS = re.compile(r"(\d[\d ]*\d|\d)(?:[.,]\d+)?\s*(тис)?", re.IGNORECASE)
-NUMERALS = {"одн": 1, "дв": 2, "три": 3, "трь": 3, "чотир": 4, "п'ят": 5, "шіст": 6, "шест": 6, "сім": 7, "сем": 7,
-            "вісім": 8, "восьм": 8, "дев'ят": 9, "десят": 10, "одинадцят": 11, "дванадцят": 12, "тринадцят": 13,
-            "чотирнадцят": 14, "п'ятнадцят": 15, "шістнадцят": 16, "сімнадцят": 17, "вісімнадцят": 18,
-            "дев'ятнадцят": 19, "двадцят": 20, "тридцят": 30, "сорок": 40, "п'ятдесят": 50, "шістдесят": 60,
-            "сімдесят": 70, "вісімдесят": 80, "дев'яност": 90}
-NUMERAL_STEMS = sorted(NUMERALS, key=len, reverse=True)
-MIN_CHECKED_NUMBER = 100
 SAME_REPLY = 0.9
-AGREEING = re.compile(r"(\bне\s+)?\b(погоджу\w*|погоджен\w*|погодимо\w*|згоден|згодна|домовил\w*|домовлено)\b",
+SCRIPT_TONE = "спокійний, чесний"
+AGREEING = re.compile(r"(\bне\s+)?\b(погоджу\w*|(?<!ви )погодил\w*(?!\s+б)|згоджу\w*|погоджен\w*|погодимо\w*|згоден|згодна|домовил\w*|домовлено)\b",
                       re.IGNORECASE)
 
 
-def numeral(word: str) -> int:
-    return next((NUMERALS[stem] for stem in NUMERAL_STEMS if word.startswith(stem)), 0)
+ROLES_UK = {
+    SELLER: "Ти продаєш, співрозмовник купує. Забирає і платить він, а не ти.",
+    BUYER: "Ти купуєш, співрозмовник продає. Платиш і забираєш ти, а не він.",
+}
+WRONG_ROLE = {
+    SELLER: re.compile(r"\b(заберу|візьму|куплю|купую|заплачу|можу дати)\b", re.IGNORECASE),
+    BUYER: re.compile(r"\b(продам|продаю|віддам|заберете)\b", re.IGNORECASE),
+}
+RUSSIAN = re.compile(r"[ыэъё]|\b(да|если|сейчас|сегодня|понятно|конечно|хорошо|спасибо)\b", re.IGNORECASE)
+CLAIMS = re.compile(r"\b(" + "|".join(RULES["claims"]) + ")", re.IGNORECASE)
+PROMISES, VAGUE_DISCOUNT, DISCOUNT = (re.compile(RULES[key], re.IGNORECASE)
+                                      for key in ("promises", "vague_discount", "discount"))
+CORRECTIONS = ((re.compile(r"\b(я\s+)?готов(ий|а)\s+(?=\w+ти(ся)?\b)", re.IGNORECASE), "можу "),
+               (re.compile(r"\b(радий|рада),?\s+що\b", re.IGNORECASE), "добре, що"),
+               (re.compile(r"\bзабереш\b", re.IGNORECASE), "заберете"), (re.compile(r"\bзабираєш\b", re.IGNORECASE), "забираєте"))
 
 
-def mentioned_numbers(text: str) -> set[int]:
-    values = set()
-    for digits, thousands in DIGITS.findall(text):
-        value = int(digits.replace(" ", ""))
-        values.add(value * 1000 if thousands else value)
-    words = re.findall(r"[\w']+", re.sub("[’ʼ]", "'", text.lower()))
-    for i, word in enumerate(words):
-        if i and word.startswith("тис"):
-            value = numeral(words[i - 1])
-            if i > 1 and 0 < value < 10 and numeral(words[i - 2]) >= 20:
-                value += numeral(words[i - 2])
-            values.add(value * 1000)
-    return {v for v in values if v >= MIN_CHECKED_NUMBER}
-
-
-def allowed_numbers(brief: NegotiationBrief, dialogue: str) -> set[int]:
-    if mentioned_numbers(brief.red_line):
-        dialogue = "\n".join(line for line in dialogue.splitlines() if line.startswith("Я: "))
-    return mentioned_numbers(brief.speakable()) | mentioned_numbers(dialogue)
+def correct(reply: str) -> str:
+    for pattern, neutral in CORRECTIONS:
+        reply = pattern.sub(neutral, reply)
+    return reply[:1].upper() + reply[1:]
 
 
 def agrees(reply: str) -> bool:
@@ -71,6 +64,34 @@ def repeats(reply: str, history: list[Decision]) -> bool:
                for d in history[-3:])
 
 
+def find_problems(reply: str, history: list[Decision], advice: Advice) -> dict[str, str]:
+    problems = {}
+    wrong = prices(reply, advice.known) - advice.allowed
+    if advice.known and wrong or not advice.known and mentioned_numbers(reply) - advice.allowed:
+        problems["price"] = "названо ціну, якої не можна називати"
+    if advice.stance != AGREEMENT and agrees(reply):
+        problems["false_agreement"] = "є згода, хоча співрозмовник її не дав"
+    if advice.role and WRONG_ROLE[advice.role].search(reply):
+        problems["role"] = "переплутано, хто продає, а хто купує"
+    prepared = advice.prepared.lower()
+    unsupported = {m.group(1).lower() for m in CLAIMS.finditer(reply)} - {c for c in RULES["claims"] if c in prepared}
+    asked = {c for c in unsupported if c[:6] in advice.last_phrase.lower()}
+    if unsupported - asked or asked and PROMISES.search(reply):
+        problems["claim"] = "обіцяно те, чого немає в підготовці"
+    if VAGUE_DISCOUNT.search(reply) or not advice.concession and DISCOUNT.search(reply):
+        problems["discount"] = "запропоновано знижку, якої зараз не можна пропонувати"
+    if RUSSIAN.search(reply):
+        problems["language"] = "відповідь має бути лише українською"
+    if repeats(reply, history):
+        problems["repeated"] = "повторено попередню підказку"
+    return problems
+
+
+def fallback_reply(advice: Advice, history: list[Decision]) -> str | None:
+    reply = INTENTS[advice.intent]["reply"] if advice.last_phrase else None
+    return reply if reply and not repeats(reply, history) else None
+
+
 class LLMReply(BaseModel):
     reply: str = Field(min_length=3, max_length=240)
     tone: str = Field(min_length=2, max_length=80)
@@ -78,7 +99,7 @@ class LLMReply(BaseModel):
     @field_validator("reply", "tone")
     @classmethod
     def strip(cls, value: str) -> str:
-        return value.strip().strip("«»\"")
+        return correct(value.strip().strip("«»\""))
 
 
 class LLMError(Exception):
@@ -91,26 +112,19 @@ def describe_voice(prosody_z: dict[str, float], threshold: float = 1.0) -> str:
     return "; ".join(phrases) or "голос звичний для цього співрозмовника"
 
 
-def last_counterpart_phrase(dialogue: str) -> str:
-    for line in reversed(dialogue.splitlines()):
-        speaker, _, text = line.partition(": ")
-        if speaker != "Я" and text:
-            return text
-    return ""
-
-
 def describe_situation(state: StateVector, voice_features: dict, dialogue: str, history: list[Decision],
                        strategy: str | None, tone: str | None,
-                       brief: NegotiationBrief = NegotiationBrief()) -> str:
+                       brief: NegotiationBrief = NegotiationBrief(), advice: Advice | None = None) -> str:
+    advice = advice or prepare_advice(dialogue, history, brief, state.name)
     others = ", ".join(f"{name} {degree:.2f}" for name, degree in
                        sorted(state.degrees.items(), key=lambda kv: kv[1], reverse=True) if name != state.name)
-    lines = [brief.describe()]
+    lines = [advice.brief.describe()]
+    if advice.role:
+        lines.append(ROLES_UK[advice.role])
     lines.append(f"Розмова (останні репліки):\n{dialogue}" if dialogue else "Слова розмови поки не розпізнано.")
-    last = last_counterpart_phrase(dialogue)
+    last = advice.last_phrase
     if last:
         lines.append(f"Дай відповідь саме на останню репліку співрозмовника: «{last}»")
-        if phrase_stance(last) == DISAGREEMENT:
-            lines.append("Співрозмовник НЕ погоджується або торгується. Не кажи, що ти погоджуєшся чи що ви домовилися.")
     lines += [
         f"Стан співрозмовника: {state.name} (ступінь {state.degrees.get(state.name, 0):.2f}, "
         f"впевненість розпізнавання {state.confidence:.2f}). Інші стани: {others}.",
@@ -120,6 +134,10 @@ def describe_situation(state: StateVector, voice_features: dict, dialogue: str, 
         lines.append("Попередні підказки: " + " | ".join(f"«{d.reply}»" for d in history[-3:]) + ". Не повторюй їх.")
     if strategy:
         lines.append(f"Обов'язкова стратегія: {STRATEGIES_UK[strategy]}. Тон: {tone}.")
+    if last:
+        lines.append(f"Що зробити зараз: {INTENTS[advice.intent]['say']}")
+        if advice.stance != AGREEMENT:
+            lines.append("Згоди ще немає: не кажи, що ти погоджуєшся або що ви домовилися.")
     return "\n".join(lines)
 
 
@@ -172,44 +190,34 @@ class LLMDecision(DecisionModule):
         except (ValidationError, KeyError, ValueError) as exc:
             raise LLMError(f"invalid response: {str(exc)[:200]}") from exc
 
-    def generate_checked(self, situation: str, dialogue: str, history: list[Decision],
-                         brief: NegotiationBrief) -> tuple[LLMReply, dict]:
-        allowed = allowed_numbers(brief, dialogue)
-        refused = phrase_stance(last_counterpart_phrase(dialogue)) == DISAGREEMENT
+    def generate_checked(self, situation: str, history: list[Decision], advice: Advice) -> tuple[LLMReply, dict]:
+        if advice.script and not repeats(advice.script, history):
+            return LLMReply(reply=advice.script, tone=SCRIPT_TONE), {"retries": 0, "scripted": True}
         answer = self.generate(situation)
-        invented = mentioned_numbers(answer.reply) - allowed
-        notes, rejected = [], {}
-        if invented:
-            rejected["rejected_numbers"] = sorted(invented)
-            notes.append(f"були числа {', '.join(str(n) for n in sorted(invented))}, які не можна називати: вони "
-                         f"вигадані або суперечать червоній лінії. Не погоджуйся на них і не пропонуй нових цін")
-        if refused and agrees(answer.reply):
-            rejected["false_agreement"] = True
-            notes.append("була згода, хоча співрозмовник відмовився. Не погоджуйся, а поясни цінність або запитай")
-        if repeats(answer.reply, history):
-            rejected["repeated"] = True
-            notes.append("повторено попередню підказку. Скажи інше")
-        if not notes:
+        problems = find_problems(answer.reply, history, advice)
+        if not problems:
             return answer, {"retries": 0}
-        answer = self.generate(f"{situation}\nУВАГА: у попередньому варіанті " + "; ".join(notes) + ".")
-        still = mentioned_numbers(answer.reply) - allowed
+        answer = self.generate(f"{situation}\nУВАГА: попередній варіант «{answer.reply}» не підходить: "
+                               + "; ".join(problems.values()) + ". Дай інший варіант.")
+        still = set(find_problems(answer.reply, history, advice)) - {"repeated"}
         if still:
-            raise LLMError(f"invented numbers: {sorted(still)}")
-        if refused and agrees(answer.reply):
-            raise LLMError("agrees with a refusal")
-        return answer, {"retries": 1, **rejected}
+            raise LLMError(f"rejected: {sorted(still)}")
+        return answer, {"retries": 1, "rejected": sorted(problems)}
 
     def decide(self, state: StateVector, voice_features: dict, transcript: str,
                history: list[Decision], brief: NegotiationBrief = NegotiationBrief()) -> Decision:
         started = time.perf_counter()
+        advice = prepare_advice(transcript, history, brief, state.name)
         try:
             answer, check = self.generate_checked(
-                describe_situation(state, voice_features, transcript, history, None, None, brief),
-                transcript, history, brief)
+                describe_situation(state, voice_features, transcript, history, None, None, brief, advice),
+                history, advice)
         except LLMError as exc:
             decision = self.fallback.decide(state, voice_features, transcript, history)
+            decision.reply = fallback_reply(advice, history) or decision.reply
             decision.source = f"{self.name}_fallback"
-            decision.details.update(error=str(exc), llm_ms=round((time.perf_counter() - started) * 1000))
+            decision.details.update(intent=advice.intent, error=str(exc),
+                                    llm_ms=round((time.perf_counter() - started) * 1000))
             return decision
         return Decision(reply=answer.reply, tone=answer.tone, confidence=state.confidence, source=self.name,
-                        details={"llm_ms": round((time.perf_counter() - started) * 1000), **check})
+                        details={"intent": advice.intent, "llm_ms": round((time.perf_counter() - started) * 1000), **check})

@@ -21,7 +21,7 @@ from .decision import build_decisions
 from .decision.base import STATE_KEYS, Decision, DecisionModule, NegotiationBrief, StateVector
 from .hint import HintPolicy, build_hint
 from .reading import ReadingDetector
-from .stance import TEXT_RULES, phrase_stance
+from .stance import AGREEMENT, TEXT_RULES, phrase_stance
 from .protocol import Hint, Mode, now_ms
 from .video.face_emotion import EMOTIONS, FaceEmotionRecognizer
 from .video.preprocessing import FrameSampler, prepare_frame
@@ -124,7 +124,7 @@ class Pipeline:
         fusion = settings.fusion
         rules = load_rules(resolve_path(fusion.rules_path))
         self.fusion = LateFusion(fusion.emotion_weights, fusion.valence_weights, rules["emotion_dimensions"],
-                                 fusion.prosody_arousal_weight, fusion.smile_conflict_voice, fusion.smile_conflict_weight)
+                                 fusion.prosody_arousal_weight, fusion.face_conflict_voice, fusion.face_conflict_weight)
         self.state_mapper = StateMapper(rules, TEXT_RULES)
         self._stance: tuple[str | None, int] = (None, 0)
         self.stabilizer = StateStabilizer(fusion.state_switch_margin)
@@ -259,7 +259,7 @@ class Pipeline:
             self.dialogue.append(turn)
             if speaker.label != ME:
                 self._pending_phrase = turn
-                self._stance = (phrase_stance(transcript.text), utterance.end_ts)
+                self._stance = (phrase_stance(transcript.text, self.brief), utterance.end_ts)
                 self._last_data_ms = recv_ms
                 self.wake.set()
         self.log("transcript", utterance_ts=utterance.start_ts, end_ts=utterance.end_ts, text=transcript.text,
@@ -296,16 +296,17 @@ class Pipeline:
             return
         observation, state = self.current_state()
         phrase = self._pending_phrase
+        agreed = self._current_stance(phrase.end_ts if phrase else self._stance[1]) == AGREEMENT
         if state is not None:
             self._log_state(state, now)
             prosody_z = state.fused.prosody_z
             vector = StateVector(name=state.name, degrees=state.degrees, confidence=state.confidence,
                                  valence=state.fused.valence, arousal=state.fused.arousal,
-                                 hesitation=state.fused.hesitation)
+                                 hesitation=state.fused.hesitation, agreed=agreed)
         elif phrase is not None:
             prosody_z = {}
             vector = StateVector(name="нейтральний", degrees={s: float(s == "нейтральний") for s in STATE_KEYS},
-                                 confidence=0.0, valence=0.0, arousal=0.3, hesitation=0.0)
+                                 confidence=0.0, valence=0.0, arousal=0.3, hesitation=0.0, agreed=agreed)
         else:
             return
         if phrase is not None and self.policy.should_hint_on_speech(vector, now):

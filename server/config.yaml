@@ -62,8 +62,8 @@ fusion:
   valence_weights: {face: 0.4, voice: 0.6}     # negative/neutral/positive; voice reaches 87 %
   prosody_arousal_weight: 0.5                  # share of arousal taken from pitch, loudness and tempo
   max_age_s: 6.0                               # older modality data is ignored
-  smile_conflict_voice: 0.5                    # a "happy" face while the voice is this negative is likely shouting
-  smile_conflict_weight: 0.3                   # then the face weight is multiplied by this
+  face_conflict_voice: 0.5                    # a voice this angry, disgusted or scared outweighs a calm or smiling face
+  face_conflict_weight: 0.3                   # then the face weight is multiplied by this
   text_max_age_s: 10.0                         # how long the words of a phrase affect the state
   state_switch_margin: 0.05                    # a new state must exceed the current one by this degree
   baseline_history: 30                         # speech chunks kept for the speaker's own prosody baseline

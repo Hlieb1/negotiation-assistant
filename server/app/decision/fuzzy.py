@@ -106,6 +106,8 @@ class FuzzyDecision(DecisionModule):
         activations = {s: round(float(simulation.output[s]), 4) for s in STRATEGIES}
         tone_value = float(simulation.output["tone"])
         strategy = max(activations, key=activations.get)
+        if state.agreed is not None:
+            strategy = "close" if state.agreed else "argue" if strategy == "close" else strategy
         level = "soft" if tone_value < 0.42 else "firm" if tone_value > 0.58 else "neutral"
         return strategy, level, activations, round(tone_value, 4)
 
