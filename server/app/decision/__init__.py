@@ -18,7 +18,7 @@ def build_decisions(settings, warm_up_llm: bool = True) -> dict[str, DecisionMod
     llm_settings = decision.llm
     llm = LLMDecision(llm_settings.base_url, llm_settings.model, resolve_path(llm_settings.prompt_path), fuzzy,
                       llm_settings.timeout_s, llm_settings.temperature, llm_settings.max_tokens,
-                      llm_settings.keep_alive)
+                      llm_settings.keep_alive, llm_settings.context_tokens)
     if warm_up_llm and llm_settings.enabled:
         try:
             llm.warm_up()

@@ -2,7 +2,7 @@ import re
 from dataclasses import dataclass, replace
 
 from ..prices import mentioned_numbers, offers
-from ..stance import AGREEMENT, DISAGREEMENT, RULES, acceptable, known_prices, read_phrase, scripted_reply, user_role
+from ..stance import AGREEMENT, DISAGREEMENT, RULES, acceptable, known_prices, mentions_forbidden, read_phrase, scripted_reply, user_role
 from .base import Decision, NegotiationBrief
 
 NEGATIVE_STATES = ("злість", "напруга")
@@ -44,6 +44,12 @@ def prepare_advice(dialogue: str, history: list[Decision], brief: NegotiationBri
 
     named = offers(last, known)
     allowed = mentioned_numbers(f"{brief.context}\n{brief.goal}") | mentioned_numbers(mine)
+    if mentions_forbidden(last, brief.red_line) and phrase.stance != AGREEMENT and intent != "installments":
+        intent = "forbidden_term"
+    offered = not brief.concessions.strip() or bool(conceded & mentioned_numbers(mine))
+    if phrase.stance == DISAGREEMENT and offered and (
+            refusals >= RULES["no_deal_after_refusals"] or intent == "leaving"):
+        intent = "no_deal"
     allowed |= {price for price in named if acceptable(price, brief)}
     if concession:
         allowed |= mentioned_numbers(brief.concessions)

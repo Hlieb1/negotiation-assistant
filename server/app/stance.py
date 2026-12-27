@@ -43,6 +43,14 @@ def scripted_reply(phrase: Phrase, text: str, brief) -> str | None:
     return None
 
 
+def forbidden_terms(red_line: str) -> list[str]:
+    return [word.lower()[:max(5, len(word) - 3)] for word in re.findall(r"\bбез\s+(\w{4,})", red_line, re.IGNORECASE)]
+
+
+def mentions_forbidden(text: str, red_line: str) -> bool:
+    return any(re.search(rf"\b{re.escape(term)}", text, re.IGNORECASE) for term in forbidden_terms(red_line))
+
+
 def user_role(brief) -> str | None:
     for text in (brief.goal, brief.context) if brief else ():
         selling, buying = SELLING.search(text), BUYING.search(text)

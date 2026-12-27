@@ -90,6 +90,7 @@ decision:
     temperature: 0.3
     max_tokens: 100
     keep_alive: 60m
+    context_tokens: 5120     # the prompt and the reply must fit, otherwise the beginning of the prompt is lost
 
 storage:
   log_dir: logs

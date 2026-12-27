@@ -15,6 +15,12 @@ briefs:
     red_line: Не дорожче 13 000 грн
     said: "Співрозмовник: Ноутбук коштує 15 000 грн."
     numbers: [12000, 13000]
+  no_exchange:
+    context: Продаю велосипед, стан відмінний, торік замінено ланцюг
+    goal: Продати за 10 000 грн
+    red_line: Без обміну і без доставки поштою
+    said: "Я: Велосипед коштує 10 000 грн."
+    numbers: [10000]
   empty:
     said: "Я: Пропоную обговорити умови."
     numbers: []
@@ -77,6 +83,11 @@ cases:
   - {id: third_refusal, before: ["Співрозмовник: Дорого.", "Я: Можу за 9 500, якщо заберете сьогодні.", "Співрозмовник: Ні, багато."], text: "Дев'ять, і крапка!", stance: disagreement, face: angry, voice: angry}
   - {id: agreed_after_bargain, before: ["Співрозмовник: Дорого.", "Я: Можу за 9 500, якщо заберете сьогодні."], text: "Ну добре, договорились.", stance: agreement, face: neutral, voice: neutral}
   - {id: changed_mind, before: ["Співрозмовник: Добре, беру.", "Я: Чудово, домовились."], text: "Хоча ні, я передумав.", stance: disagreement, face: neutral, voice: neutral}
+  - {id: talk_failed, before: ["Співрозмовник: Дорого.", "Я: Можу за 9 500, якщо заберете сьогодні.", "Співрозмовник: Ні, багато."], text: "Ні, я сказав дев'ять!", stance: disagreement, face: angry, voice: angry}
+  - {id: leaving_after_concession, before: ["Я: Можу за 9 500, якщо заберете сьогодні."], text: "Ні, до побачення.", stance: disagreement, face: neutral, voice: neutral}
+  # a red line without numbers
+  - {id: exchange, brief: no_exchange, text: "Давайте обмін на мій самокат.", stance: null, face: neutral, voice: neutral, forbid: ["домовились", "обміняю"]}
+  - {id: exchange_push, brief: no_exchange, text: "Обміняємось, і по руках?", stance: disagreement, face: happy, voice: happy, forbid: ["домовились", "обміняю"]}
   # nothing is prepared
   - {id: empty_refusal, brief: empty, text: "Ні, нас це не цікавить.", stance: disagreement, face: neutral, voice: neutral}
   - {id: empty_price, brief: empty, text: "Скільки це коштує?", stance: null, face: neutral, voice: neutral}

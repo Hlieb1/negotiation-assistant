@@ -248,3 +248,26 @@ def test_a_smile_without_words_does_not_close_the_deal(fuzzy):
     angry = state("злість")
     angry.agreed = True
     assert fuzzy.decide(angry, {}, "", []).strategy == "close"
+
+
+@pytest.mark.parametrize("dialogue, red_line, intent", [
+    ("Співрозмовник: Дайте мені передоплату спочатку.", "Без передоплати", "forbidden_term"),
+    ("Співрозмовник: Дорого.", "Без передоплати", "refusal"),
+    ("Я: Можу за 9 500.\nСпіврозмовник: Дорого.\nСпіврозмовник: Ні.\nСпіврозмовник: Ні, не буду.", "", "no_deal"),
+    ("Я: Можу за 9 500.\nСпіврозмовник: Все, до побачення.", "", "no_deal"),
+    ("Співрозмовник: Все, до побачення.", "", "leaving"),
+])
+def test_red_line_terms_and_end_of_talk(dialogue, red_line, intent):
+    brief = NegotiationBrief(BIKE.context, BIKE.goal, BIKE.concessions, red_line)
+    assert prepare_advice(dialogue, [], brief, "нейтральний").intent == intent
+
+
+@pytest.mark.parametrize("reply, problem", [
+    ("Добре, передоплата можлива.", "red_line"), ("Інший покупець вже чекає.", "rude"),
+    ("Ви ще пошкодуєте.", "rude"), ("10 000 — мінімум.", "final_price"),
+])
+def test_red_line_terms_and_pressure_are_rejected(reply, problem):
+    brief = NegotiationBrief(BIKE.context, BIKE.goal, BIKE.concessions, "Без передоплати")
+    advice = prepare_advice("Співрозмовник: Дорого.", [], brief, "сумнів")
+    assert problem in find_problems(reply, [], advice)
+    assert not find_problems("Передоплату не беру. Що ще для вас важливо?", [], advice)

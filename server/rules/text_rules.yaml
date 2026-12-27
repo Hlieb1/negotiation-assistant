@@ -36,6 +36,9 @@ concession:
   after_refusals: 2
   at_once: [leaving]
 
+# After this many refusals, when the concession is already named or there is none, the talk is ended politely.
+no_deal_after_refusals: 3
+
 # The first matching intent wins. say goes to the language model, reply is used when the model fails.
 intents:
   insult:
@@ -115,6 +118,14 @@ intents:
     patterns: ['\b(подоба\w+|нравит\w+|гарн\w+|чудов\w+|класн\w+|супер|отличн\w+|красив\w+)\b']
     say: Співрозмовнику подобається, але згоди ще немає. Підтримай його інтерес одним фактом з контексту і запитай, чи влаштовує його ціна. Знижок не пропонуй.
     reply: Приємно чути. Чи готові ви домовлятися сьогодні?
+  forbidden_term:
+    stance: disagreement
+    say: Співрозмовник просить порушити обов'язкову умову користувача з червоної лінії. Ввічливо відмов саме в цьому і запитай, чи підходить угода на решті умов.
+    reply: На таку умову погодитися не можу. Чи підходить вам решта?
+  no_deal:
+    stance: disagreement
+    say: Домовитися не вдається. Не вмовляй і не поступайся далі. Подякуй, коротко назви свою пропозицію і скажи, що до неї можна повернутися.
+    reply: Дякую за розмову. Моя пропозиція чинна, якщо передумаєте - звертайтеся.
   agreed:
     say: Співрозмовник погодився. Підтверди домовленість, назви узгоджену ціну і наступний крок - оплату або передачу. Нічого більше не пропонуй і не знижуй ціну.
     reply: Чудово, домовились. Коли зручно оформити оплату й передачу?
@@ -148,6 +159,10 @@ promises: \b(гарантую|доставлю|доставимо|привезу
 scripted_if_missing: facts
 # The same when the red line forbids it.
 scripted_if_forbidden: {installments: розстроч|частин}
+# Threats, insults, pressure and false urgency are never suggested.
+rude: \b(дурн\w+|ідіот\w*|нахаб\w+|пошкоду\w+|не морочте|востаннє|останній шанс|або берете|беріть або|інакше (я|ви)|самі винні|інш\w+ (покупц\w+|покупець|клієнт\w*) (вже|чека\w+|готов\w+))\b
+# Naming a price as the last one is untrue while a concession is left and reveals the red line when it is used.
+final_price: \b(мінімум|мінімальн\w+ цін\w+|остаточн\w+|остання ціна|ціна\W+остання|остання пропозиція)\b
 # Vague concessions that are not in the preparation.
 vague_discount: \bще\s+(кілька|трохи|одн\w+ знижк\w+)|\bпів\s?тисяч\w*|\bзмінити умови
 discount: (?<!не )\bможу\s+(\w+\s+)?(знизити|скинути|поступитися|зробити знижку)|\bзниж\w+\b

@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 import time
 from difflib import SequenceMatcher
@@ -8,10 +9,11 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from ..prices import mentioned_numbers, prices
-from ..stance import AGREEMENT, BUYER, INTENTS, RULES, SELLER
+from ..stance import AGREEMENT, BUYER, INTENTS, RULES, SELLER, mentions_forbidden
 from .advice import Advice, prepare_advice
 from .base import STRATEGIES_UK, Decision, DecisionModule, NegotiationBrief, StateVector
 
+logger = logging.getLogger("negotiation")
 RESPONSE_SCHEMA = {
     "type": "object",
     "properties": {"reply": {"type": "string"}, "tone": {"type": "string"}},
@@ -42,8 +44,9 @@ WRONG_ROLE = {
 }
 RUSSIAN = re.compile(r"[ыэъё]|\b(да|если|сейчас|сегодня|понятно|конечно|хорошо|спасибо)\b", re.IGNORECASE)
 CLAIMS = re.compile(r"\b(" + "|".join(RULES["claims"]) + ")", re.IGNORECASE)
-PROMISES, VAGUE_DISCOUNT, DISCOUNT = (re.compile(RULES[key], re.IGNORECASE)
-                                      for key in ("promises", "vague_discount", "discount"))
+PROMISES, VAGUE_DISCOUNT, DISCOUNT, RUDE, FINAL_PRICE = (re.compile(RULES[key], re.IGNORECASE)
+                                      for key in ("promises", "vague_discount", "discount", "rude", "final_price"))
+DECLINES = re.compile(r"\b(не|без|лише|тільки|неможлив\w+)\b", re.IGNORECASE)
 CORRECTIONS = ((re.compile(r"\b(я\s+)?готов(ий|а)\s+(?=\w+ти(ся)?\b)", re.IGNORECASE), "можу "),
                (re.compile(r"\b(радий|рада),?\s+що\b", re.IGNORECASE), "добре, що"),
                (re.compile(r"\bзабереш\b", re.IGNORECASE), "заберете"), (re.compile(r"\bзабираєш\b", re.IGNORECASE), "забираєте"))
@@ -78,6 +81,12 @@ def find_problems(reply: str, history: list[Decision], advice: Advice) -> dict[s
     asked = {c for c in unsupported if c[:6] in advice.last_phrase.lower()}
     if unsupported - asked or asked and PROMISES.search(reply):
         problems["claim"] = "обіцяно те, чого немає в підготовці"
+    if mentions_forbidden(reply, advice.brief.red_line) and not DECLINES.search(reply):
+        problems["red_line"] = "порушено обов'язкову умову з червоної лінії"
+    if FINAL_PRICE.search(reply):
+        problems["final_price"] = "ціну названо останньою чи мінімальною"
+    if RUDE.search(reply):
+        problems["rude"] = "є тиск, погроза або образа"
     if VAGUE_DISCOUNT.search(reply) or not advice.concession and DISCOUNT.search(reply):
         problems["discount"] = "запропоновано знижку, якої зараз не можна пропонувати"
     if RUSSIAN.search(reply):
@@ -146,13 +155,14 @@ class LLMDecision(DecisionModule):
 
     def __init__(self, base_url: str, model: str, prompt_path: Path, fallback: DecisionModule,
                  timeout_s: float = 4.0, temperature: float = 0.6, max_tokens: int = 120,
-                 keep_alive: str = "30m"):
+                 keep_alive: str = "30m", context_tokens: int = 4096):
         self.model = model
         self.fallback = fallback
         self.timeout_s = timeout_s
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.keep_alive = keep_alive
+        self.context_tokens = context_tokens
         prompt = json.loads(prompt_path.read_text(encoding="utf-8"))
         self.system_prompt: str = prompt["system"]
         self.examples: list[dict] = prompt["examples"]
@@ -177,12 +187,16 @@ class LLMDecision(DecisionModule):
             "stream": False,
             "think": False,
             "keep_alive": self.keep_alive,
-            "options": {"temperature": self.temperature, "num_predict": self.max_tokens},
+            "options": {"temperature": self.temperature, "num_predict": self.max_tokens,
+                        "num_ctx": self.context_tokens},
         }
         try:
             response = self._client.post("/api/chat", json=payload, timeout=timeout_s or self.timeout_s)
             response.raise_for_status()
-            return LLMReply.model_validate_json(response.json()["message"]["content"])
+            body = response.json()
+            if body.get("prompt_eval_count", 0) + self.max_tokens >= self.context_tokens:
+                logger.warning("prompt of %s tokens does not fit into the context", body["prompt_eval_count"])
+            return LLMReply.model_validate_json(body["message"]["content"])
         except httpx.TimeoutException as exc:
             raise LLMError("timeout") from exc
         except httpx.HTTPError as exc:

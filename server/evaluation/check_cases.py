@@ -106,6 +106,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--part", choices=["states", "phrases", "replies"], required=True)
     parser.add_argument("--mode", default="hybrid")
+    parser.add_argument("--slice", default="1/1", help="part of the cases, for example 2/3")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     data = yaml.safe_load(CASES.read_text(encoding="utf-8"))
@@ -116,7 +117,8 @@ def main() -> None:
         print(f"{total} combinations, problems: {dict(found)}")
         return
     rows, failed = [], 0
-    for case in data["cases"]:
+    part, parts = map(int, args.slice.split("/"))
+    for case in data["cases"][part - 1::parts]:
         brief = data["briefs"][case.get("brief", "seller")]
         prepared = NegotiationBrief(*(brief.get(k, "") for k in ("context", "goal", "concessions", "red_line")))
         stance = phrase_stance(case["text"], prepared)

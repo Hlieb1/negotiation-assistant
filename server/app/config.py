@@ -101,6 +101,7 @@ class LLMSettings(BaseModel):
     temperature: float = 0.3
     max_tokens: int = 100
     keep_alive: str = "60m"
+    context_tokens: int = 5120
 
 
 class DecisionSettings(BaseModel):
